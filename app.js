@@ -678,7 +678,7 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; const b = $('#inst'); if (b) b.hidden = false; });
 
 async function viewHome() {
-  setBar('Mechanik 3.2', null);
+  setBar('Mechanik 3.3', null);
   const cars = (await all('cars')).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   let list = '', anyAfter = false;
   for (const c of cars) {
@@ -1451,9 +1451,11 @@ async function requestCloud(path, opts = {}, token) {
   } finally { clearTimeout(timer); }
 }
 async function loginRequest(grant,body) {
-  const r = await requestCloud('/auth/v1/token?grant_type='+grant,{
+  const r = await requestCloud(grant==='password' ? '/functions/v1/mechanik-login' : '/auth/v1/token?grant_type='+grant,{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  check(r.ok,grant === 'password' ? 'Nie udało się zalogować. Sprawdź adres i hasło.' : 'Sesja wygasła. Zaloguj się ponownie.');
+  check(r.status!==429,'Za dużo prób. Odczekaj chwilę przed kolejnym logowaniem.');
+  check(r.status<500,'Logowanie chwilowo niedostępne. Spróbuj ponownie później.');
+  check(r.ok,grant === 'password' ? 'Sprawdź wybrane imię i hasło.' : 'Sesja wygasła. Zaloguj się ponownie.');
   const result = await r.json();
   return {id:result.user.id,access:result.access_token,refresh:result.refresh_token,
     expires:Date.now()+result.expires_in*1000};
@@ -1465,92 +1467,77 @@ async function membership(token) {
   check(member,'Brak dostępu do warsztatu. Skontaktuj się z administratorem.');
   return member;
 }
-const PROFILE_KEY = 'mechanik-profiles-v1';
-function readProfiles(raw) {
-  const data = JSON.parse(raw);
-  check(data?.app === 'mechanik-profiles' && Array.isArray(data.profiles) && data.profiles.length > 0 && data.profiles.length <= 10,'Wybierz plik z profilami warsztatu.');
-  return data.profiles.map(({name,email})=>{
-    check(typeof name === 'string' && name.trim() && name.length<=40 &&
-      typeof email === 'string' && email.length<=254 && /^[^@\s]+@[^@\s]+$/.test(email),'Nieprawidłowy profil');
-    return {name:name.trim(),email};
-  });
-}
+const LOGIN_NAMES = ['Paweł','Artur','Grzegorz'];
+const LAST_NAME_KEY = 'mechanik-last-name';
 async function viewLogin() {
   if (workspace) return go('#/',true);
   setBar('Warsztat', '#/');
+  localStorage.removeItem('mechanik-profiles-v1');
+  const last = localStorage.getItem(LAST_NAME_KEY);
+  let selected = LOGIN_NAMES.includes(last) ? last : LOGIN_NAMES[0];
   app.innerHTML = `<form id="cloudLogin" class="stack">
-    <h2>Logowanie mechanika</h2>
-    <p class="meta">Konto przydziela administrator. Dane warsztatu są osobne od lokalnych aut. Loguj się tylko na zaufanym telefonie. Sesja i kopia offline zostaną na urządzeniu.</p>
-    <div id="profiles" class="row"></div>
-    <label class="f" id="address"><span>E-mail</span><input type="email" name="email" autocomplete="username" required></label>
+    <h2>Wybierz użytkownika</h2>
+    <div id="profiles" class="row" role="group" aria-label="Użytkownik" style="flex-wrap:wrap">
+      ${LOGIN_NAMES.map(name=>`<button type="button" class="btn" style="flex:1;padding-inline:8px" aria-pressed="${name===selected}">${name}</button>`).join('')}
+    </div>
+    <input name="username" autocomplete="username" value="${selected}" readonly hidden>
     <label class="f"><span>Hasło</span><input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="btn ghost" type="button" id="reveal">Pokaż hasło</button>
     <button class="btn primary big" type="submit">Zaloguj</button>
     <p role="alert" id="loginError"></p>
-    <input type="file" id="profileFile" accept=".json,application/json,text/plain" hidden>
-    <button class="btn" type="button" id="readProfiles">Wczytaj profile warsztatu</button>
-    <button class="btn ghost" type="button" id="forgetProfiles" hidden>Usuń profile z tego urządzenia</button><a class="btn" href="#/">Pracuj lokalnie</a>
+    <p class="meta">Loguj się tylko na zaufanym telefonie. Sesja i kopia offline pozostaną na urządzeniu.</p>
+    <a class="btn" href="#/">Pracuj lokalnie</a>
   </form>`;
   const form = $('#cloudLogin');
-  const picker = $('#profileFile');
   const message = $('#loginError');
-  const email = form.elements.email;
-  const profiles = $('#profiles');
-  const forget = $('#forgetProfiles');
-  function choose(button, address) {
-    for (const b of profiles.children) {
-      b.classList.toggle('primary',b === button);
-      b.setAttribute('aria-pressed',String(b===button));
-    }
-    form.elements.password.value = '';
-    message.textContent = '';
-    email.value = address;
-    email.readOnly = !!address;
-    $('#address').hidden = !!address;
+  const password = form.elements.password;
+  const reveal = $('#reveal');
+  const buttons = Array.from($('#profiles').children);
+  function showPassword(visible) {
+    password.type = visible ? 'text' : 'password';
+    reveal.textContent = visible ? 'Ukryj hasło' : 'Pokaż hasło';
   }
-  function draw(rows) {
-    profiles.replaceChildren();
-    profiles.hidden = !rows.length;
-    forget.hidden = !rows.length;
-    if (rows.length) for (const row of [...rows,{name:'Inne konto',email:''}]) {
-      const b = document.createElement('button');
-      b.type='button'; b.className='btn'; b.textContent=row.name;
-      b.onclick=()=>{ choose(b,row.email); (row.email ? form.elements.password : email).focus(); };
-      profiles.append(b);
-    }
-    choose(profiles.firstElementChild,rows[0]?.email || '');
+  reveal.onclick = () => showPassword(password.type==='password');
+  function highlight() {
+    buttons.forEach(b=>{
+      b.classList.toggle('primary',b.textContent===selected);
+      b.setAttribute('aria-pressed',String(b.textContent===selected));
+    });
   }
-  try { draw(readProfiles(localStorage.getItem(PROFILE_KEY))); } catch { draw([]); }
-  $('#readProfiles').onclick=()=>picker.click();
-  picker.onchange=async()=>{
-    const file=picker.files[0]; if (!file) return;
-    picker.value='';
-    try {
-      check(file.size<16384,'Wybierz mały plik profili, nie kopię auta.');
-      const rows=readProfiles(await file.text());
-      if (!confirm('Zapisać na tym urządzeniu profile: '+rows.map(r=>r.name+' ('+r.email+')').join(', ')+'?')) return;
-      localStorage.setItem(PROFILE_KEY,JSON.stringify({app:'mechanik-profiles',profiles:rows}));
-      draw(rows);
-    } catch (err) { message.textContent=err.message; }
-  };
-  forget.onclick=()=>{ localStorage.removeItem(PROFILE_KEY); draw([]); };
+  highlight();
+  buttons.forEach(b=>b.onclick=()=>{
+    if(selected!==b.textContent) {
+      selected = b.textContent;
+      form.elements.username.value = selected;
+      localStorage.setItem(LAST_NAME_KEY,selected);
+      password.value = '';
+      message.textContent = '';
+      showPassword(false);
+      highlight();
+    }
+    password.focus();
+  });
   form.onsubmit = async e => {
     e.preventDefault();
-    const button = $('button[type=submit]',form);
-    button.disabled = true;
+    const submit = $('button[type=submit]',form);
+    if(submit.disabled) return;
+    showPassword(false);
+    const controls = [...buttons,submit,reveal,password];
+    controls.forEach(b=>b.disabled=true);
     message.textContent = 'Sprawdzam dostęp…';
     try {
-      const login = email.value.trim();
-      const session = await loginRequest('password',{email:login,password:form.elements.password.value});
-      if (login !== email.value.trim()) return;
+      const session = await loginRequest('password',{name:selected,password:password.value});
       const member = await membership(session);
+      if (!form.isConnected) return;
       session.name = member.display_name;
       session.admin = member.is_admin === true;
-      if (!form.isConnected || login !== email.value.trim()) return;
+      localStorage.setItem(LAST_NAME_KEY,selected);
       localStorage.setItem(SESSION,JSON.stringify(session));
+      password.value = '';
       restartWorkspace();
     } catch (err) {
       message.textContent = err.message;
-      button.disabled = false;
+      controls.forEach(b=>b.disabled=false);
     }
   };
 }
