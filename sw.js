@@ -1,6 +1,6 @@
 // Service worker = mały program, dzięki któremu aplikacja działa bez internetu.
 // Pliki aplikacji są trzymane w pamięci telefonu; gdy jest internet, po cichu pobiera się nowsza wersja.
-const CACHE = 'mechanik-v2';
+const CACHE = 'mechanik-v3';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png', 'icons/car.webp'];
 

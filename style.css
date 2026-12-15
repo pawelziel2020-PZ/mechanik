@@ -28,9 +28,29 @@ main{padding:14px;max-width:900px;margin:0 auto}
 .btn.ghost{background:transparent}
 .btn.big{width:100%;min-height:64px;font-size:18px}
 .btn:active{transform:scale(.98)}
+
+/* Ikony w stylu „pomarańczowy kafelek” */
+.i{width:20px;height:20px;flex:none;display:block}
+.tile{flex:none;width:34px;height:34px;border-radius:9px;background:var(--acc);color:var(--acc-txt);display:grid;place-items:center}
+.btn.big .tile{width:40px;height:40px;border-radius:10px}
+.btn.big .tile .i{width:24px;height:24px}
+.btn.primary .tile{background:var(--acc-txt);color:var(--acc)}
+.btn.danger .tile{background:var(--bad);color:#2a0300}
+.btn.ok .tile{background:var(--ok-txt);color:var(--ok)}
+.btn.ghost .tile{background:var(--card2);color:var(--txt)}
+#back .i{width:26px;height:26px}
+.ed-tools button,.ed-colors button[data-act]{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.thumb span.add{display:flex;flex-direction:column;align-items:center;gap:8px}
+.part .done .i{width:18px;height:18px;stroke-width:3}
+.mrow .chk{display:grid;place-items:center}
+.mrow .chk .i{width:30px;height:30px;stroke-width:3}
+.viewer-close{display:grid;place-items:center}
+.slot-btns .btn.ghost .i{width:22px;height:22px}
+.part .addpo{padding:6px 10px;gap:8px}
+.part .addpo .tile{width:30px;height:30px}
 .stack{display:grid;gap:10px}
 .row{display:flex;gap:10px;flex-wrap:wrap}
-.row>.btn{flex:1 1 140px}
+.row>.btn{flex:1 1 140px;padding:8px 10px;gap:8px;white-space:nowrap}
 .row2{display:flex;gap:10px}
 .row2>*{flex:1;min-width:0}
 
@@ -127,6 +147,22 @@ input:focus,textarea:focus{outline:2px solid var(--acc);border-color:transparent
 .viewer{position:fixed;inset:0;background:#000;z-index:60;display:flex;align-items:center;justify-content:center}
 .viewer img{max-width:100%;max-height:100%}
 .viewer-close{position:fixed;top:calc(10px + env(safe-area-inset-top));right:10px;width:54px;height:54px;border-radius:50%;border:0;background:rgba(255,255,255,.22);color:#fff;font-size:24px;cursor:pointer}
+
+/* Aparat wbudowany */
+.cam{position:fixed;inset:0;background:#000;z-index:90}
+.cam video,.cam canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+.cam-top{position:absolute;z-index:2;left:0;right:0;top:0;display:flex;gap:8px;padding:10px;padding-top:calc(10px + env(safe-area-inset-top))}
+.cam-btn{display:inline-flex;align-items:center;gap:6px;height:48px;padding:0 14px;border-radius:999px;border:0;background:rgba(0,0,0,.6);color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.cam-btn .i{width:22px;height:22px}
+.cam-btn.round{width:48px;padding:0;justify-content:center;margin-right:auto}
+.cam-btn.on{background:var(--acc);color:var(--acc-txt)}
+.cam-zoom{position:absolute;z-index:2;left:12%;right:12%;bottom:calc(140px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:10px;color:#fff;font-weight:700;font-size:14px;background:rgba(0,0,0,.45);border-radius:999px;padding:6px 14px}
+.cam-zoom input{flex:1;min-height:0;padding:0;border:0;background:none;accent-color:var(--acc)}
+.cam-bottom{position:absolute;z-index:2;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:space-around;gap:10px;padding:18px 14px calc(24px + env(safe-area-inset-bottom));background:rgba(0,0,0,.55)}
+.cam-bottom .btn{flex:1}
+.shutter{width:80px;height:80px;border-radius:50%;border:5px solid #fff;background:var(--acc);cursor:pointer;flex:none}
+.shutter:active{transform:scale(.9)}
+.cam-side{width:88px;display:flex;flex-direction:column;align-items:center;gap:4px;background:none;border:0;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,200%);background:#f2f3f5;color:#111;padding:12px 18px;border-radius:12px;font-weight:600;z-index:80;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.4)}
 #toast.show{transform:translate(-50%,0)}

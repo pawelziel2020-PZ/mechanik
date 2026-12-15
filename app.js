@@ -14,6 +14,33 @@ const today = () => new Date().toISOString().slice(0, 10);
 const PHOTO_KEYS = ['before', 'after', 'fasteners'];
 const COLORS = ['#ff3b30', '#ffd60a', '#32d74b', '#0a84ff', '#ffffff'];
 
+// ================= Ikony (rysowane liniami, styl jak w nowoczesnych aplikacjach) =================
+const ICONS = {
+  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/>',
+  photo: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/>',
+  tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/>',
+  save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/>',
+  trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/>',
+  pen: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  printer: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-1"/>',
+  arrow: '<path d="M7 17 17 7M8 7h9v9"/>',
+  circle: '<circle cx="12" cy="12" r="8"/>',
+  type: '<path d="M4 7V4h16v3M9 20h6M12 4v16"/>',
+  flash: '<path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z"/><path d="M6 6h12M12 12v2"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+};
+const svg = n => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+const ic = n => `<span class="tile">${svg(n)}</span>`;
+
 let urls = [];
 function blobUrl(b) { if (!b) return ''; const u = URL.createObjectURL(b); urls.push(u); return u; }
 function freeUrls() { urls.forEach(u => URL.revokeObjectURL(u)); urls = []; }
@@ -103,7 +130,80 @@ async function resizeImage(file, max = 1000, q = 0.82) {
   if (src.close) src.close();
   return new Promise(r => c.toBlob(r, 'image/jpeg', q));
 }
+// Aparat wbudowany w aplikację – aplikacja nie przełącza się do systemowego aparatu,
+// więc Android nie zamyka jej z braku pamięci. Zwraca: Blob (zdjęcie), null (anulowano),
+// {gallery:true} albo {system:true} (gdy użytkownik wybrał inną drogę lub aparat jest niedostępny).
+let camStop = null;
+function inAppCamera() {
+  return new Promise(async res => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return res({ system: true });
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    } catch (e) {
+      toast(e && e.name === 'NotAllowedError' ? 'Brak zgody na aparat – otwieram aparat systemowy' : 'Nie udało się włączyć aparatu – otwieram aparat systemowy', 3500);
+      return res({ system: true });
+    }
+    const track = stream.getVideoTracks()[0];
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    const m = document.createElement('div'); m.className = 'cam';
+    m.innerHTML = `<video playsinline muted autoplay></video><canvas hidden></canvas>
+      <div class="cam-top">
+        <button class="cam-btn round" data-a="close" aria-label="Zamknij">${svg('x')}</button>
+        ${caps.torch ? `<button class="cam-btn" data-a="torch">${svg('flash')}<span>Latarka</span></button>` : ''}
+        <button class="cam-btn" data-a="system">${svg('camera')}<span>Aparat telefonu</span></button>
+      </div>
+      ${caps.zoom && caps.zoom.max > caps.zoom.min ? `<div class="cam-zoom"><span>1×</span><input type="range" min="${caps.zoom.min}" max="${Math.min(caps.zoom.max, 8)}" step="${caps.zoom.step || 0.1}" value="${caps.zoom.min}" aria-label="Zoom"><span>${Math.round(Math.min(caps.zoom.max, 8))}×</span></div>` : ''}
+      <div class="cam-bottom" data-mode="live">
+        <button class="cam-side" data-a="gallery">${ic('photo')}<span>Galeria</span></button>
+        <button class="shutter" data-a="shot" aria-label="Zrób zdjęcie"></button>
+        <span class="cam-side"></span>
+      </div>
+      <div class="cam-bottom" data-mode="review" hidden>
+        <button class="btn" data-a="retake">${ic('undo')}Powtórz</button>
+        <button class="btn primary" data-a="use">${ic('check')}Użyj zdjęcia</button>
+      </div>`;
+    document.body.appendChild(m);
+    const video = $('video', m), cv = $('canvas', m);
+    video.srcObject = stream; video.play().catch(() => { });
+    let torch = false, shot = null;
+    const mode = md => { m.querySelectorAll('.cam-bottom').forEach(x => x.hidden = x.dataset.mode !== md); const z = $('.cam-zoom', m); if (z) z.hidden = md !== 'live'; };
+    const close = v => { stream.getTracks().forEach(t => t.stop()); m.remove(); camStop = null; res(v); };
+    camStop = () => close(null);
+    const zoom = $('.cam-zoom input', m);
+    if (zoom) zoom.oninput = () => track.applyConstraints({ advanced: [{ zoom: +zoom.value }] }).catch(() => { });
+    m.addEventListener('click', async e => {
+      const b = e.target.closest('[data-a]'); if (!b) return;
+      const a = b.dataset.a;
+      if (a === 'close') close(null);
+      else if (a === 'system') close({ system: true });
+      else if (a === 'gallery') close({ gallery: true });
+      else if (a === 'torch') {
+        torch = !torch;
+        try { await track.applyConstraints({ advanced: [{ torch }] }); b.classList.toggle('on', torch); }
+        catch { torch = false; toast('Latarka niedostępna w tym telefonie'); }
+      } else if (a === 'shot') {
+        if (!video.videoWidth) return;
+        const k = Math.min(1, 1000 / Math.max(video.videoWidth, video.videoHeight));
+        cv.width = Math.round(video.videoWidth * k); cv.height = Math.round(video.videoHeight * k);
+        const ctx = cv.getContext('2d'); ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(video, 0, 0, cv.width, cv.height);
+        shot = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
+        video.pause(); video.hidden = true; cv.hidden = false; mode('review');
+      } else if (a === 'retake') {
+        shot = null; cv.hidden = true; video.hidden = false; video.play().catch(() => { }); mode('live');
+      } else if (a === 'use') close(shot);
+    });
+  });
+}
+
 async function getPhoto(camera) {
+  if (camera) {
+    const r = await inAppCamera();
+    if (r instanceof Blob) return r;
+    if (!r) return null;
+    camera = !r.gallery;
+  }
   const f = await pickPhoto(camera); if (!f) return null;
   try { return await resizeImage(f); } catch { toast('Nie udało się wczytać zdjęcia'); return null; }
 }
@@ -154,11 +254,11 @@ async function annotate(blob, shapes) {
     const m = document.createElement('div'); m.className = 'editor';
     m.innerHTML = `
       <div class="ed-tools">
-        <button data-tool="arrow" class="on">➜ Strzałka</button><button data-tool="circle">◯ Kółko</button>
-        <button data-tool="pen">✎ Pisak</button><button data-tool="text">T Tekst</button>
+        <button data-tool="arrow" class="on">${svg('arrow')}Strzałka</button><button data-tool="circle">${svg('circle')}Kółko</button>
+        <button data-tool="pen">${svg('pen')}Pisak</button><button data-tool="text">${svg('type')}Tekst</button>
       </div>
       <div class="ed-colors">${COLORS.map((c, i) => `<button data-color="${c}" style="background:${c}" class="${i ? '' : 'on'}" aria-label="kolor ${c}"></button>`).join('')}
-        <button data-act="undo">↶ Cofnij</button><button data-act="clear">Wyczyść</button></div>
+        <button data-act="undo">${svg('undo')}Cofnij</button><button data-act="clear">Wyczyść</button></div>
       <div class="ed-stage"><canvas></canvas></div>
       <div class="ed-foot"><button class="btn" data-act="cancel">Anuluj</button><button class="btn primary" data-act="save">Zapisz zaznaczenia</button></div>`;
     document.body.appendChild(m);
@@ -208,7 +308,7 @@ async function annotate(blob, shapes) {
 
 function showFull(src) {
   const v = document.createElement('div'); v.className = 'viewer';
-  v.innerHTML = `<img src="${src}" alt=""><button class="viewer-close" aria-label="Zamknij">✕</button>`;
+  v.innerHTML = `<img src="${src}" alt=""><button class="viewer-close" aria-label="Zamknij">${svg('x')}</button>`;
   v.addEventListener('click', e => { if (e.target.closest('.viewer-close') || e.target === v) v.remove(); });
   document.body.appendChild(v);
 }
@@ -218,7 +318,7 @@ function slotHtml(key, label, blob, hint = '') {
   return `<div class="slot" data-slot="${key}" data-label="${esc(label)}" data-hint="${esc(hint)}">
     <div class="slot-label">${esc(label)}</div>
     <div class="slot-img">${blob ? `<img src="${blobUrl(blob)}" alt="">` : `<span>${esc(hint || 'brak zdjęcia')}</span>`}</div>
-    <div class="slot-btns"><button type="button" class="btn" data-cam="1">📷 Aparat</button><button type="button" class="btn" data-cam="0">🖼 Galeria</button>${blob ? '<button type="button" class="btn ghost" data-rm aria-label="Usuń zdjęcie">✕</button>' : ''}</div>
+    <div class="slot-btns"><button type="button" class="btn" data-cam="1">${ic('camera')}Aparat</button><button type="button" class="btn" data-cam="0">${ic('photo')}Galeria</button>${blob ? `<button type="button" class="btn ghost" data-rm aria-label="Usuń zdjęcie">${svg('x')}</button>` : ''}</div>
   </div>`;
 }
 function bindSlots(root, draft, onChange) {
@@ -266,6 +366,7 @@ async function router() {
   trackNav(h);
   if (lastHash !== null) scrollPos[lastHash] = window.scrollY;
   const y = scrollPos[h] || 0;
+  if (camStop) camStop();
   document.querySelectorAll('.modal,.editor,.viewer').forEach(x => x.remove());
   freeUrls();
   for (const [re, fn] of routes) {
@@ -295,14 +396,14 @@ async function viewHome() {
       <small>${ps.length} ${ps.length === 1 ? 'część' : 'części'}${pend ? ` · <span class="warn">${pend} czeka na zdjęcie PO</span>` : ''}</small></div></a>`;
   }
   app.innerHTML = `
-    <a class="btn primary big" href="#/newcar">＋ Nowe auto</a>
+    <a class="btn primary big" href="#/newcar">${ic('plus')}Nowe auto</a>
     <h2 class="sec">Auta</h2>
     ${cars.length ? `<div class="cars">${list}</div>` : '<p class="empty">Nie masz jeszcze żadnego auta.<br>Dodaj pierwsze przyciskiem powyżej.</p>'}
     <h2 class="sec">Kopia i udostępnianie</h2>
     <div class="stack">
-      <button class="btn" id="imp">📥 Wczytaj plik (auto od kolegi lub kopię)</button>
-      ${cars.length ? '<button class="btn" id="bak">💾 Zapisz kopię wszystkich aut</button>' : ''}
-      <button class="btn primary" id="inst" ${installEvt ? '' : 'hidden'}>📲 Zainstaluj na telefonie</button>
+      <button class="btn" id="imp">${ic('download')}Wczytaj plik (auto od kolegi lub kopię)</button>
+      ${cars.length ? `<button class="btn" id="bak">${ic('save')}Zapisz kopię wszystkich aut</button>` : ''}
+      <button class="btn primary" id="inst" ${installEvt ? '' : 'hidden'}>${ic('phone')}Zainstaluj na telefonie</button>
     </div>
     <p class="meta" id="store"></p>`;
   $('#imp').onclick = importFile;
@@ -331,7 +432,7 @@ async function viewCarForm(id) {
     <label class="f"><span>Notatki (klient, zlecenie…)</span><textarea name="notes">${esc(car.notes)}</textarea></label>
     ${slotHtml('photo', 'Zdjęcie auta (opcjonalnie)', draft.photo)}
     <button class="btn primary big" type="submit">Zapisz auto</button>
-    ${id ? '<button class="btn danger big" type="button" id="delCar" style="margin-top:28px">🗑 Usuń auto i wszystkie jego części</button>' : ''}
+    ${id ? `<button class="btn danger big" type="button" id="delCar" style="margin-top:28px">${ic('trash')}Usuń auto i wszystkie jego części</button>` : ''}
   </form>`;
   const f = $('#f'); bindSlots(f, draft);
   f.onsubmit = async e => {
@@ -352,8 +453,8 @@ function partCard(p) {
   const img = p.after || p.before;
   return `<div class="part ${p.after ? '' : 'pending'}" data-href="#/part/${p.id}">
     <div class="img">${img ? `<img src="${blobUrl(img)}" alt="" loading="lazy">` : ''}
-      <span class="step">${p.step}</span>${p.mounted ? '<span class="done">✓</span>' : ''}
-      ${p.after ? '' : `<button class="btn primary addpo" data-addpo="${p.id}">📷 Zdjęcie PO</button>`}</div>
+      <span class="step">${p.step}</span>${p.mounted ? `<span class="done">${svg('check')}</span>` : ''}
+      ${p.after ? '' : `<button class="btn primary addpo" data-addpo="${p.id}">${ic('camera')}Zdjęcie PO</button>`}</div>
     <div class="cap"><div>${esc(p.name)}</div><small>${p.after ? esc(p.group || ' ') : 'czeka na zdjęcie PO'}</small></div></div>`;
 }
 async function viewCar(id) {
@@ -369,15 +470,15 @@ async function viewCar(id) {
     ...groups.map(g => ['g:' + g, `${g} (${parts.filter(p => p.group === g).length})`])];
   app.innerHTML = `
     <div class="stack">
-      <button class="btn primary big" id="qb">📷 Zdjęcie PRZED demontażem</button>
-      <div class="row"><a class="btn" href="#/car/${id}/newpart">＋ Część z opisem</a><a class="btn" href="#/car/${id}/mount">🔧 Montaż ${mounted}/${parts.length}</a></div>
+      <button class="btn primary big" id="qb">${ic('camera')}Zdjęcie PRZED demontażem</button>
+      <div class="row"><a class="btn" href="#/car/${id}/newpart">${ic('plus')}Część z opisem</a><a class="btn" href="#/car/${id}/mount">${ic('tool')}Montaż ${mounted}/${parts.length}</a></div>
     </div>
-    <p class="hint">Szybko: zrób zdjęcie PRZED, odkręć część, potem kliknij przy niej „📷 Zdjęcie PO”. Nazwę i notatki dopiszesz później.</p>
+    <p class="hint">Szybko: zrób zdjęcie PRZED, odkręć część, potem kliknij przy niej „Zdjęcie PO”. Nazwę i notatki dopiszesz później.</p>
     ${parts.length ? `<div class="chips">${chips.map(([v, l]) => `<button class="chip ${v === flt ? 'on' : ''}" data-f="${esc(v)}">${esc(l)}</button>`).join('')}</div>
       <div class="grid">${show.map(partCard).join('')}</div>`
       : '<p class="empty">Brak części. Zacznij od zdjęcia PRZED demontażem.</p>'}
     <h2 class="sec">Udostępnianie i raport</h2>
-    <div class="row"><button class="btn" id="exp">📤 Wyślij / zapisz to auto</button><a class="btn" href="#/car/${id}/report">📄 Raport PDF</a></div>`;
+    <div class="row"><button class="btn" id="exp">${ic('share')}Wyślij auto</button><a class="btn" href="#/car/${id}/report">${ic('file')}Raport PDF</a></div>`;
   $('#qb').onclick = () => quickBefore(id);
   $('#exp').onclick = () => exportCars([car], `auto-${slug(carName(car)) || 'bez-nazwy'}-${today()}.json`);
   app.querySelectorAll('.chip').forEach(c => c.onclick = () => { carFilter[id] = c.dataset.f; router(); });
@@ -445,7 +546,7 @@ async function viewPartForm(id, carId) {
 function thumb(key, label, blob) {
   return blob
     ? `<button class="thumb has" data-full="${key}"><img src="${blobUrl(blob)}" alt=""><span class="tag">${label}</span></button>`
-    : `<button class="thumb" data-add="${key}"><span class="add">📷 Dodaj zdjęcie:<br>${label}</span></button>`;
+    : `<button class="thumb" data-add="${key}"><span class="add">${ic('camera')}<span>Dodaj zdjęcie:<br>${label}</span></span></button>`;
 }
 async function viewPart(id) {
   const p = await get('parts', id); if (!p) return go('#/', true);
@@ -455,16 +556,16 @@ async function viewPart(id) {
   setBar(`${p.step}. ${p.name}`, `#/car/${p.carId}`, `<a class="txtbtn" href="#/part/${id}/edit">Edycja</a>`);
   app.innerHTML = `
     <div class="photo-main" id="pm">${p.before ? '<span class="tag acc">PRZED – tak ma być zamontowane</span>' : '<p class="empty">Brak zdjęcia PRZED</p>'}</div>
-    ${p.before ? `<button class="btn" id="ann" style="width:100%;margin-top:8px">✎ Zaznacz na zdjęciu (strzałka, kółko, tekst)</button>` : ''}
+    ${p.before ? `<button class="btn" id="ann" style="width:100%;margin-top:8px">${ic('pen')}Zaznacz na zdjęciu (strzałka, kółko, tekst)</button>` : ''}
     <div class="thumbs">${thumb('after', 'PO – sama część', p.after)}${thumb('fasteners', 'Śruby', p.fasteners)}</div>
     ${p.notes ? `<div class="card notes" style="margin-top:12px">${esc(p.notes)}</div>` : ''}
     <p class="meta">${esc(carName(car))}${p.group ? ` · ${esc(p.group)}` : ''} · krok ${p.step} z ${sib.length}</p>
-    <button class="btn big ${p.mounted ? 'ok' : ''}" id="mnt">${p.mounted ? '✓ Zamontowane' : 'Oznacz jako zamontowane'}</button>
+    <button class="btn big ${p.mounted ? 'ok' : ''}" id="mnt">${p.mounted ? ic('check') + 'Zamontowane' : ic('tool') + 'Oznacz jako zamontowane'}</button>
     <div class="row" style="margin-top:10px">
-      ${prev ? `<button class="btn" data-nav="${prev.id}">← Krok ${prev.step}</button>` : ''}
-      ${next ? `<button class="btn" data-nav="${next.id}">Krok ${next.step} →</button>` : ''}
+      ${prev ? `<button class="btn" data-nav="${prev.id}">${svg('left')}Krok ${prev.step}</button>` : ''}
+      ${next ? `<button class="btn" data-nav="${next.id}">Krok ${next.step}${svg('right')}</button>` : ''}
     </div>
-    <button class="btn danger" id="del" style="width:100%;margin-top:30px">🗑 Usuń tę część</button>`;
+    <button class="btn danger" id="del" style="width:100%;margin-top:30px">${ic('trash')}Usuń tę część</button>`;
 
   if (p.before) {
     const cv = await annotatedCanvas(p.before, p.shapes);
@@ -498,10 +599,10 @@ async function viewMount(carId) {
     <div class="card"><b>Zamontowano ${done} z ${n}</b>
       <div class="progress"><i style="width:${n ? done / n * 100 : 0}%"></i></div>
       <div class="meta">Montuj od góry listy – to odwrotna kolejność demontażu. Kliknij część, żeby zobaczyć zdjęcie PRZED.</div></div>
-    ${n && done === n ? '<div class="card ok-box">✓ Wszystko zamontowane. Sprawdź, czy na stole nie zostały żadne śruby!</div>' : ''}
+    ${n && done === n ? '<div class="card ok-box">Wszystko zamontowane. Sprawdź, czy na stole nie zostały żadne śruby!</div>' : ''}
     <div style="margin-top:12px">${parts.map(p => {
       const img = p.after || p.before;
-      return `<div class="mrow ${p.mounted ? 'done' : ''}"><button class="chk" data-t="${p.id}" aria-label="Zamontowane">${p.mounted ? '✓' : ''}</button>
+      return `<div class="mrow ${p.mounted ? 'done' : ''}"><button class="chk" data-t="${p.id}" aria-label="Zamontowane">${p.mounted ? svg('check') : ''}</button>
         ${img ? `<img src="${blobUrl(img)}" alt="" loading="lazy">` : ''}
         <a href="#/part/${p.id}"><b>${p.step}. ${esc(p.name)}</b><div class="meta">${esc([p.group, p.notes].filter(Boolean).join(' · ')) || '&nbsp;'}</div></a></div>`;
     }).join('') || '<p class="empty">Brak części.</p>'}</div>
@@ -533,7 +634,7 @@ async function viewReport(carId) {
       <div class="rp-imgs">${fig(before, 'Przed demontażem')}${fig(p.after && blobUrl(p.after), 'Po demontażu')}${fig(p.fasteners && blobUrl(p.fasteners), 'Śruby / elementy złączne')}</div></section>`;
   }
   app.innerHTML = `
-    <div class="noprint"><button class="btn primary big" id="pr">🖨 Zapisz jako PDF / drukuj</button>
+    <div class="noprint"><button class="btn primary big" id="pr">${ic('printer')}Zapisz jako PDF / drukuj</button>
     <p class="hint">W oknie drukowania wybierz drukarkę „Zapisz jako PDF”.</p></div>
     <div class="report"><h1>${esc(carName(car))}</h1>
       <p class="meta2">${esc([car.plate, car.vin && 'VIN: ' + car.vin].filter(Boolean).join(' · '))}${car.plate || car.vin ? '<br>' : ''}Raport z dnia ${new Date().toLocaleDateString('pl-PL')} · liczba części: ${parts.length}</p>
