@@ -1,4 +1,4 @@
-# Przed/Po – instrukcja
+# Mechanik – instrukcja
 
 ## 1. Wrzucenie aplikacji na GitHub Pages (jednorazowo, ok. 5 minut)
 
@@ -19,7 +19,7 @@ Uwaga: publiczny jest tylko **kod aplikacji**. Zdjęcia i dane aut nigdy nie tra
 1. Otwórz ten adres w **Chrome** na Androidzie.
 2. Kliknij przycisk **📲 Zainstaluj na telefonie** na ekranie głównym aplikacji
    albo menu Chrome **⋮ → Dodaj do ekranu głównego / Zainstaluj aplikację**.
-3. Ikona „Przed/Po” pojawi się na ekranie telefonu. Aplikacja działa też bez internetu.
+3. Ikona „Mechanik” pojawi się na ekranie telefonu. Aplikacja działa też bez internetu.
 
 ## 3. Praca
 

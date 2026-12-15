@@ -15,6 +15,8 @@ a{color:inherit}
 #bar h1{flex:1;font-size:19px;margin:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #back,.icon{display:inline-grid;place-items:center;background:none;border:0;color:var(--txt);font-size:24px;min-width:48px;height:48px;border-radius:10px;text-decoration:none;cursor:pointer}
 #back:active,.icon:active{background:var(--card2)}
+.txtbtn{flex:none;display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--txt);font-weight:600;text-decoration:none}
+.txtbtn:active{background:var(--line)}
 
 main{padding:14px;max-width:900px;margin:0 auto}
 

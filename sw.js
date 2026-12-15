@@ -1,7 +1,8 @@
 // Service worker = mały program, dzięki któremu aplikacja działa bez internetu.
 // Pliki aplikacji są trzymane w pamięci telefonu; gdy jest internet, po cichu pobiera się nowsza wersja.
-const CACHE = 'przed-po-v1';
-const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'mechanik-v2';
+const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png', 'icons/car.webp'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));

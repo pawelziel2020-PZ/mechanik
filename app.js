@@ -245,7 +245,7 @@ function trackNav(h) {
 }
 function goBack(to) { if (stack.length > 1 && stack[stack.length - 2] === to) history.back(); else go(to); }
 function setBar(title, back, actions = '') {
-  $('#title').textContent = title; document.title = back ? title + ' – Przed/Po' : title;
+  $('#title').textContent = title; document.title = back ? title + ' – Mechanik' : title;
   const b = $('#back'); b.hidden = !back; b.onclick = () => goBack(back);
   $('#bar-actions').innerHTML = actions;
 }
@@ -285,12 +285,12 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; const b = $('#inst'); if (b) b.hidden = false; });
 
 async function viewHome() {
-  setBar('Przed/Po – warsztat', null);
+  setBar('Mechanik', null);
   const cars = (await all('cars')).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   let list = '';
   for (const c of cars) {
     const ps = await partsOf(c.id), pend = ps.filter(p => !p.after).length;
-    list += `<a class="car" href="#/car/${c.id}">${c.photo ? `<img src="${blobUrl(c.photo)}" alt="">` : '<span class="ph">🚗</span>'}
+    list += `<a class="car" href="#/car/${c.id}">${c.photo ? `<img src="${blobUrl(c.photo)}" alt="">` : '<img src="icons/car.webp" alt="">'}
       <div><b>${esc(carName(c))}</b><small>${esc([c.plate, c.vin].filter(Boolean).join(' · '))}</small><br>
       <small>${ps.length} ${ps.length === 1 ? 'część' : 'części'}${pend ? ` · <span class="warn">${pend} czeka na zdjęcie PO</span>` : ''}</small></div></a>`;
   }
@@ -306,7 +306,7 @@ async function viewHome() {
     </div>
     <p class="meta" id="store"></p>`;
   $('#imp').onclick = importFile;
-  if (cars.length) $('#bak').onclick = () => exportCars(cars, `przed-po-kopia-${today()}.json`);
+  if (cars.length) $('#bak').onclick = () => exportCars(cars, `mechanik-kopia-${today()}.json`);
   $('#inst').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('#inst') && ($('#inst').hidden = true); };
   if (navigator.storage && navigator.storage.estimate) {
     const e = await navigator.storage.estimate(), el = $('#store');
@@ -359,7 +359,7 @@ function partCard(p) {
 async function viewCar(id) {
   const car = await get('cars', id); if (!car) return go('#/', true);
   const parts = (await partsOf(id)).sort((a, b) => a.step - b.step);
-  setBar(carName(car), '#/', `<a class="icon" href="#/car/${id}/edit" aria-label="Edytuj auto">✎</a>`);
+  setBar(carName(car), '#/', `<a class="txtbtn" href="#/car/${id}/edit">Edycja</a>`);
   const groups = [...new Set(parts.map(p => p.group).filter(Boolean))];
   const pend = parts.filter(p => !p.after).length, mounted = parts.filter(p => p.mounted).length;
   let flt = carFilter[id] || 'all';
@@ -452,7 +452,7 @@ async function viewPart(id) {
   const car = await get('cars', p.carId); if (!car) return go('#/', true);
   const sib = (await partsOf(p.carId)).sort((a, b) => a.step - b.step);
   const i = sib.findIndex(x => x.id === id), prev = sib[i - 1], next = sib[i + 1];
-  setBar(`${p.step}. ${p.name}`, `#/car/${p.carId}`, `<a class="icon" href="#/part/${id}/edit" aria-label="Edytuj część">✎</a>`);
+  setBar(`${p.step}. ${p.name}`, `#/car/${p.carId}`, `<a class="txtbtn" href="#/part/${id}/edit">Edycja</a>`);
   app.innerHTML = `
     <div class="photo-main" id="pm">${p.before ? '<span class="tag acc">PRZED – tak ma być zamontowane</span>' : '<p class="empty">Brak zdjęcia PRZED</p>'}</div>
     ${p.before ? `<button class="btn" id="ann" style="width:100%;margin-top:8px">✎ Zaznacz na zdjęciu (strzałka, kółko, tekst)</button>` : ''}
