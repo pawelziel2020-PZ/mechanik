@@ -45,6 +45,29 @@ const ICONS = {
 const svg = n => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
 const ic = n => `<span class="tile">${svg(n)}</span>`;
 
+// ================= Przycisk „Wstecz” w Androidzie a okna na ekranie =================
+// Każde okno (aparat, wyniki, nagrywanie, edytor, podgląd) dostaje własny krok w historii,
+// więc „Wstecz” najpierw je zamyka, zamiast wychodzić z bieżącego ekranu.
+const ovStack = []; let popWaiters = [];
+function ovOpen(onBack) { history.pushState({ ov: ovStack.length + 1 }, ''); ovStack.push(onBack); }
+// zamknięcie okna przyciskiem w aplikacji: zdejmujemy jego krok z historii (czekamy, aż się zdejmie)
+function ovClose() {
+  if (!ovStack.length) return Promise.resolve();
+  ovStack.pop();
+  return new Promise(r => { popWaiters.push(r); history.back(); });
+}
+// z okna prosto na inny ekran: krok okna zamieniamy na nowy ekran
+function ovNavigate(h) { ovStack.pop(); location.replace(h); }
+window.addEventListener('popstate', () => {
+  if (popWaiters.length) { popWaiters.shift()(); return; }
+  const fn = ovStack.pop(); if (fn) fn();
+});
+// dla okien bez własnego zamykania (wyniki, podgląd, pytania): Wstecz = usuń okno
+function ovModal(el, onBack) {
+  ovOpen(() => { el.remove(); if (onBack) onBack(); });
+  return () => { if (el.isConnected) { el.remove(); return ovClose(); } return Promise.resolve(); };
+}
+
 let urls = [];
 function blobUrl(b) { if (!b) return ''; const u = URL.createObjectURL(b); urls.push(u); return u; }
 function freeUrls() { urls.forEach(u => URL.revokeObjectURL(u)); urls = []; }
@@ -58,10 +81,11 @@ function ask(title, msg, buttons) {
   return new Promise(res => {
     const d = document.createElement('div'); d.className = 'modal';
     d.innerHTML = `<div class="dialog"><h2>${esc(title)}</h2><p>${esc(msg)}</p><div class="dialog-btns">${buttons.map((b, i) => `<button class="btn ${b.cls || ''}" data-i="${i}">${esc(b.label)}</button>`).join('')}</div></div>`;
-    d.addEventListener('click', e => {
+    const close = ovModal(d, () => res(null));
+    d.addEventListener('click', async e => {
       const b = e.target.closest('button[data-i]');
-      if (b) { d.remove(); res(buttons[b.dataset.i].value); }
-      else if (e.target === d) { d.remove(); res(null); }
+      if (b) { await close(); res(buttons[b.dataset.i].value); }
+      else if (e.target === d) { await close(); res(null); }
     });
     document.body.appendChild(d);
   });
@@ -186,8 +210,15 @@ function inAppCamera(opts = {}) {
     video.srcObject = stream; video.play().catch(() => { });
     let torch = false, shot = null;
     const mode = md => { m.querySelectorAll('.cam-bottom').forEach(x => x.hidden = x.dataset.mode !== md); const z = $('.cam-zoom', m); if (z) z.hidden = md !== 'live'; };
-    const close = v => { stream.getTracks().forEach(t => t.stop()); m.remove(); camStop = null; res(v); };
-    camStop = () => close(null);
+    let closed = false;
+    const close = async (v, noHistory) => {
+      if (closed) return; closed = true;
+      stream.getTracks().forEach(t => t.stop()); m.remove(); camStop = null;
+      if (!noHistory) await ovClose();
+      res(v);
+    };
+    camStop = () => close(null, true);
+    ovOpen(() => close(null, true));
     const zoom = $('.cam-zoom input', m);
     if (zoom) zoom.oninput = () => track.applyConstraints({ advanced: [{ zoom: +zoom.value }] }).catch(() => { });
     if (ghost) {
@@ -246,7 +277,7 @@ async function recordVoice() {
   const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 });
   const chunks = []; rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   return new Promise(res => {
-    const MAX = 180, t0 = Date.now(); let cancel = false;
+    const MAX = 180, t0 = Date.now(); let cancel = false, noHistory = false;
     const m = document.createElement('div'); m.className = 'modal';
     m.innerHTML = `<div class="dialog rec"><h2>Nagrywam…</h2><div class="rec-dot"></div><div class="rec-time">0:00</div>
       <p class="meta">Mów normalnie, telefon może leżeć obok. Maks. 3 minuty.</p>
@@ -254,8 +285,9 @@ async function recordVoice() {
     document.body.appendChild(m);
     const secs = () => Math.round((Date.now() - t0) / 1000);
     const iv = setInterval(() => { const s = secs(); const el = $('.rec-time', m); if (el) el.textContent = fmtTime(s); if (s >= MAX && rec.state === 'recording') rec.stop(); }, 300);
-    rec.onstop = () => {
+    rec.onstop = async () => {
       clearInterval(iv); stream.getTracks().forEach(t => t.stop()); m.remove(); recStop = null;
+      if (!noHistory) await ovClose();
       if (cancel || !chunks.length) return res(null);
       res({ blob: new Blob(chunks, { type: rec.mimeType || type || 'audio/webm' }), dur: secs(), created: Date.now() });
     };
@@ -264,7 +296,8 @@ async function recordVoice() {
       if (b.dataset.a === 'cancel') cancel = true;
       if (rec.state !== 'inactive') rec.stop();
     });
-    recStop = () => { cancel = true; if (rec.state !== 'inactive') rec.stop(); };
+    recStop = () => { cancel = true; noHistory = true; if (rec.state !== 'inactive') rec.stop(); };
+    ovOpen(() => { cancel = true; noHistory = true; if (rec.state !== 'inactive') rec.stop(); });
     rec.start(1000);
   });
 }
@@ -303,6 +336,7 @@ async function recognize(carId) {
   const m = document.createElement('div'); m.className = 'modal';
   m.innerHTML = `<div class="dialog" style="text-align:center"><h2>Rozpoznaję część</h2><div class="spinner"></div><p class="meta" id="rmsg"></p></div>`;
   document.body.appendChild(m);
+  const closeM = ovModal(m);
   const msg = t => { const el = $('#rmsg', m); if (el) el.textContent = t; };
   try {
     msg(embedderP ? 'Chwileczkę…' : 'Uruchamiam rozpoznawanie. Za pierwszym razem pobiera się ok. 18 MB – potem działa bez internetu.');
@@ -333,11 +367,11 @@ async function recognize(carId) {
       <p class="meta">Kliknij część, żeby zobaczyć, gdzie i jak była zamontowana.</p>
       <div class="dialog-btns"><button class="btn" data-a="close">Zamknij</button></div></div>`;
     m.addEventListener('click', e => {
-      const r = e.target.closest('.match'); if (r) return go(`#/part/${r.dataset.id}`);
-      if (e.target.closest('[data-a="close"]') || e.target === m) m.remove();
+      const r = e.target.closest('.match'); if (r) { m.remove(); return ovNavigate(`#/part/${r.dataset.id}`); }
+      if (e.target.closest('[data-a="close"]') || e.target === m) closeM();
     });
   } catch (err) {
-    console.error(err); m.remove();
+    console.error(err); closeM();
     toast(navigator.onLine ? 'Nie udało się uruchomić rozpoznawania. Spróbuj ponownie.' : 'Za pierwszym razem potrzebny jest internet, żeby pobrać rozpoznawanie.', 4500);
   }
 }
@@ -427,7 +461,14 @@ async function annotate(blob, shapes) {
       cur = null; redraw();
     };
     cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
-    const close = val => { m.remove(); if (bmp.close) bmp.close(); res(val); };
+    let done = false;
+    const close = async (val, noHistory) => {
+      if (done) return; done = true;
+      m.remove(); if (bmp.close) bmp.close();
+      if (!noHistory) await ovClose();
+      res(val);
+    };
+    ovOpen(() => close(null, true));
     m.addEventListener('click', e => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.tool) { tool = b.dataset.tool; m.querySelectorAll('[data-tool]').forEach(x => x.classList.toggle('on', x === b)); }
@@ -443,7 +484,8 @@ async function annotate(blob, shapes) {
 function showFull(src) {
   const v = document.createElement('div'); v.className = 'viewer';
   v.innerHTML = `<img src="${src}" alt=""><button class="viewer-close" aria-label="Zamknij">${svg('x')}</button>`;
-  v.addEventListener('click', e => { if (e.target.closest('.viewer-close') || e.target === v) v.remove(); });
+  const close = ovModal(v);
+  v.addEventListener('click', e => { if (e.target.closest('.viewer-close') || e.target === v) close(); });
   document.body.appendChild(v);
 }
 
@@ -500,6 +542,7 @@ async function router() {
   trackNav(h);
   if (lastHash !== null) scrollPos[lastHash] = window.scrollY;
   const y = scrollPos[h] || 0;
+  ovStack.length = 0; // przejście na inny ekran zamyka wszystkie okna
   if (camStop) camStop();
   if (recStop) recStop();
   document.querySelectorAll('.modal,.editor,.viewer').forEach(x => x.remove());
