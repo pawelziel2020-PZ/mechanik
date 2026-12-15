@@ -328,8 +328,11 @@ const vec = (emb, img) => Array.from(emb.embed(img).embeddings[0].floatEmbedding
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 const blobSig = b => `${b.size}-${b.type}`;
 
+// carId = null → szukaj we wszystkich autach
 async function recognize(carId) {
-  const parts = (await partsOf(carId)).filter(p => p.after);
+  const parts = (carId ? await partsOf(carId) : await all('parts')).filter(p => p.after);
+  const carNames = {};
+  if (!carId) for (const c of await all('cars')) carNames[c.id] = carName(c);
   if (!parts.length) return toast('Najpierw dodaj zdjęcia PO – to z nimi porównuję część', 3500);
   const ph = await getPhoto(true, { title: 'Zrób zdjęcie części, którą chcesz rozpoznać' });
   if (!ph) return;
@@ -362,7 +365,7 @@ async function recognize(carId) {
       <img class="match-q" src="${blobUrl(ph)}" alt="Twoje zdjęcie">
       ${scored.map((r, k) => `<div class="match ${k ? '' : 'best'}" data-id="${r.p.id}">
         <img src="${blobUrl(r.p.after)}" alt="">
-        <div style="flex:1;min-width:0"><b>${r.p.step}. ${esc(r.p.name)}</b><div class="meta">${esc(r.p.group || '')} dopasowanie ${pct(r.s)}%</div><div class="bar"><i style="width:${pct(r.s)}%"></i></div></div>
+        <div style="flex:1;min-width:0"><b>${r.p.step}. ${esc(r.p.name)}</b>${carId ? '' : `<div class="meta car-of">${esc(carNames[r.p.carId] || '')}</div>`}<div class="meta">${esc(r.p.group || '')} dopasowanie ${pct(r.s)}%</div><div class="bar"><i style="width:${pct(r.s)}%"></i></div></div>
       </div>`).join('')}
       <p class="meta">Kliknij część, żeby zobaczyć, gdzie i jak była zamontowana.</p>
       <div class="dialog-btns"><button class="btn" data-a="close">Zamknij</button></div></div>`;
@@ -566,15 +569,20 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 async function viewHome() {
   setBar('Mechanik', null);
   const cars = (await all('cars')).sort((a, b) => (b.updated || 0) - (a.updated || 0));
-  let list = '';
+  let list = '', anyAfter = false;
   for (const c of cars) {
     const ps = await partsOf(c.id), pend = ps.filter(p => !p.after).length;
+    if (ps.some(p => p.after)) anyAfter = true;
     list += `<a class="car" href="#/car/${c.id}">${c.photo ? `<img src="${blobUrl(c.photo)}" alt="">` : '<img src="icons/car.webp" alt="">'}
       <div><b>${esc(carName(c))}</b><small>${esc([c.plate, c.vin].filter(Boolean).join(' · '))}</small><br>
       <small>${ps.length} ${ps.length === 1 ? 'część' : 'części'}${pend ? ` · <span class="warn">${pend} czeka na zdjęcie PO</span>` : ''}</small></div></a>`;
   }
   app.innerHTML = `
-    <a class="btn primary big" href="#/newcar">${ic('plus')}Nowe auto</a>
+    <div class="stack">
+      <a class="btn primary big" href="#/newcar">${ic('plus')}Nowe auto</a>
+      ${anyAfter ? `<button class="btn big" id="rec">${ic('scan')}Rozpoznaj część po zdjęciu</button>` : ''}
+    </div>
+    ${anyAfter && cars.length > 1 ? '<p class="hint">Rozpoznawanie szuka we wszystkich autach – nie musisz wiedzieć, z którego jest część.</p>' : ''}
     <h2 class="sec">Auta</h2>
     ${cars.length ? `<div class="cars">${list}</div>` : '<p class="empty">Nie masz jeszcze żadnego auta.<br>Dodaj pierwsze przyciskiem powyżej.</p>'}
     <h2 class="sec">Kopia i udostępnianie</h2>
@@ -585,6 +593,7 @@ async function viewHome() {
     </div>
     <p class="meta" id="store"></p>`;
   $('#imp').onclick = importFile;
+  if ($('#rec')) $('#rec').onclick = () => recognize(null);
   if (cars.length) $('#bak').onclick = () => exportCars(cars, `mechanik-kopia-${today()}.json`);
   $('#inst').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('#inst') && ($('#inst').hidden = true); };
   if (navigator.storage && navigator.storage.estimate) {
