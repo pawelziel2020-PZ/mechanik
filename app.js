@@ -133,7 +133,62 @@ const del = (st, id) => tx(st, 'readwrite', s => s.delete(id));
 const all = st => tx(st, 'readonly', s => s.getAll());
 const partsOf = carId => tx('parts', 'readonly', s => s.index('carId').getAll(carId));
 async function touchCar(id) { const c = await get('cars', id); if (c) { c.updated = Date.now(); await put('cars', c); } }
-async function deleteCar(id) { for (const p of await partsOf(id)) await del('parts', p.id); await del('cars', id); }
+// Wszystkie żądania w tej funkcji muszą być zlecane synchronicznie lub z callbacków IDB.
+async function writeBoth(run) {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const t = d.transaction(['cars','parts'], 'readwrite');
+    let reason;
+    const guard = fn => event => {
+      try { fn(event.target.result); }
+      catch (err) { reason = err; t.abort(); }
+    };
+    t.oncomplete = () => resolve();
+    t.onabort = () => reject(reason || t.error || new Error('Zapis przerwany'));
+    try { run(t.objectStore('cars'), t.objectStore('parts'), guard); }
+    catch (err) { reason = err; t.abort(); }
+  });
+}
+
+// Przy dodawaniu używamy add, aby kolizja ID nie zmieniła części innego auta.
+function replaceCar(id, car, rows, replace) {
+  return writeBoth((cars, parts, guard) => {
+    const save = () => {
+      if (!car) return;
+      cars.add(car);
+      for (const row of rows) parts.add(row);
+    };
+    if (!replace) return save();
+    parts.index('carId').getAllKeys(id).onsuccess = guard(keys => {
+      for (const key of keys) parts.delete(key);
+      cars.delete(id);
+      save();
+    });
+  });
+}
+const deleteCar = id => replaceCar(id, null, [], true);
+
+function editPart(id, change, touch = true) {
+  return writeBoth((cars, parts, guard) => {
+    parts.get(id).onsuccess = guard(row => {
+      if (!row && touch) throw new Error('Część została usunięta. Odśwież listę.');
+      if (!row || change(row) === false) return;
+      if (touch) row.updated = Date.now();
+      parts.put(row);
+      if (touch) cars.get(row.carId).onsuccess = guard(car => {
+        if (car) { car.updated = row.updated; cars.put(car); }
+      });
+    });
+  });
+}
+
+function problem(err) {
+  console.error(err);
+  toast(err?.name === 'QuotaExceededError' ? 'Brak miejsca. Zwolnij miejsce i ponów zapis.' :
+    err?.name === 'ConstraintError' ? 'Konflikt identyfikatorów. Zapis anulowany.' :
+    'Operacja nie powiodła się. ' + (err?.message || 'Spróbuj ponownie.'), 7000);
+}
+window.addEventListener('unhandledrejection', e => problem(e.reason));
 
 // ================= Zdjęcia =================
 function pickPhoto(camera) {
@@ -149,7 +204,9 @@ function pickPhoto(camera) {
 async function resizeImage(file, max = 1000, q = 0.82) {
   let src;
   try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
-  catch { src = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }); }
+  catch { src = await new Promise((res, rej) => { const i = new Image(); const url = URL.createObjectURL(file);
+    i.onload = () => { URL.revokeObjectURL(url); res(i); };
+    i.onerror = e => { URL.revokeObjectURL(url); rej(e); }; i.src = url; }); }
   const k = Math.min(1, max / Math.max(src.width, src.height));
   const c = document.createElement('canvas');
   c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
@@ -274,7 +331,9 @@ async function recordVoice() {
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   catch (e) { toast(e && e.name === 'NotAllowedError' ? 'Brak zgody na mikrofon' : 'Nie udało się włączyć mikrofonu'); return null; }
   const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(t => MediaRecorder.isTypeSupported(t)) || '';
-  const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 });
+  let rec;
+  try { rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 }); }
+  catch (err) { stream.getTracks().forEach(t => t.stop()); problem(err); return null; }
   const chunks = []; rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   return new Promise(res => {
     const MAX = 180, t0 = Date.now(); let cancel = false, noHistory = false;
@@ -298,7 +357,9 @@ async function recordVoice() {
     });
     recStop = () => { cancel = true; noHistory = true; if (rec.state !== 'inactive') rec.stop(); };
     ovOpen(() => { cancel = true; noHistory = true; if (rec.state !== 'inactive') rec.stop(); });
-    rec.start(1000);
+    rec.onerror = () => { cancel = true; toast('Nie udało się nagrać notatki'); };
+    try { rec.start(1000); }
+    catch (err) { cancel = true; problem(err); rec.onstop(); }
   });
 }
 
@@ -326,7 +387,7 @@ function smallCanvas(bmp, angle = 0) {
 }
 const vec = (emb, img) => Array.from(emb.embed(img).embeddings[0].floatEmbedding);
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
-const blobSig = b => `${b.size}-${b.type}`;
+const blobSig = p => p.photoRevision || `${p.after.size}-${p.after.type}`;
 
 // carId = null → szukaj we wszystkich autach
 async function recognize(carId) {
@@ -346,12 +407,17 @@ async function recognize(carId) {
     const emb = await getEmbedder();
     let i = 0;
     for (const p of parts) {
+      if (!m.isConnected) return;
       i++;
-      if (!p.emb || p.embSig !== blobSig(p.after)) {
+      if (!p.emb || p.embSig !== blobSig(p)) {
         msg(`Uczę się Twoich części… ${i}/${parts.length}`);
         const bmp = await createImageBitmap(p.after);
-        p.emb = vec(emb, smallCanvas(bmp)); p.embSig = blobSig(p.after); if (bmp.close) bmp.close();
-        await put('parts', p);
+        p.emb = vec(emb, smallCanvas(bmp)); p.embSig = blobSig(p); if (bmp.close) bmp.close();
+        if (!m.isConnected) return;
+        await editPart(p.id, current => {
+          if (!current.after || blobSig(current) !== p.embSig || current.updated !== p.updated) return false;
+          current.emb = p.emb; current.embSig = p.embSig;
+        }, false);
       }
     }
     msg('Porównuję…');
@@ -626,6 +692,9 @@ async function viewCarForm(id) {
     e.preventDefault(); const fd = new FormData(f);
     for (const k of ['make', 'model', 'year', 'plate', 'vin', 'notes']) car[k] = (fd.get(k) || '').trim();
     if (!car.make && !car.model && !car.plate) return toast('Wpisz markę, model albo numer rejestracyjny');
+    if (car.year && (!/^\d{4}$/.test(car.year) || Number(car.year) < 1885 || Number(car.year) > new Date().getFullYear() + 1)) return toast('Sprawdź rok produkcji');
+    car.vin = car.vin.toUpperCase();
+    if (car.vin && car.vin.length !== 17 && !confirm('VIN ma inną długość niż 17 znaków. Zapisać mimo to?')) return;
     car.photo = draft.photo; car.updated = Date.now();
     await put('cars', car); go(`#/car/${car.id}`, true);
   };
@@ -648,13 +717,15 @@ async function viewCar(id) {
   const car = await get('cars', id); if (!car) return go('#/', true);
   const parts = (await partsOf(id)).sort((a, b) => a.step - b.step);
   setBar(carName(car), '#/', `<a class="txtbtn" href="#/car/${id}/edit">Edycja</a>`);
-  const groups = [...new Set(parts.map(p => p.group).filter(Boolean))];
+  const counts = new Map();
+  for (const p of parts) if (p.group) counts.set(p.group, (counts.get(p.group) || 0) + 1);
+  const groups = [...counts.keys()];
   const pend = parts.filter(p => !p.after).length, mounted = parts.filter(p => p.mounted).length;
   let flt = carFilter[id] || 'all';
-  if (flt === 'pending' && !pend) flt = 'all';
+  if ((flt === 'pending' && !pend) || (flt.startsWith('g:') && !counts.has(flt.slice(2)))) flt = 'all';
   const show = parts.filter(p => flt === 'all' || (flt === 'pending' ? !p.after : 'g:' + p.group === flt));
   const chips = [['all', `Wszystkie (${parts.length})`], ...(pend ? [['pending', `Czeka na PO (${pend})`]] : []),
-    ...groups.map(g => ['g:' + g, `${g} (${parts.filter(p => p.group === g).length})`])];
+    ...groups.map(g => ['g:' + g, `${g} (${counts.get(g)})`])];
   app.innerHTML = `
     <div class="stack">
       <button class="btn primary big" id="qb">${ic('camera')}Zdjęcie PRZED demontażem</button>
@@ -686,7 +757,7 @@ async function quickBefore(carId) {
 async function quickAfter(partId) {
   const ph = await getPhoto(true); if (!ph) return;
   const p = await get('parts', partId); if (!p) return;
-  p.after = ph; p.updated = Date.now(); await put('parts', p); await touchCar(p.carId);
+  p.after = ph; p.photoRevision = uid(); p.updated = Date.now(); await put('parts', p); await touchCar(p.carId);
   toast(`Dodano zdjęcie PO do kroku ${p.step}`); router();
 }
 
@@ -720,8 +791,12 @@ async function viewPartForm(id, carId) {
   f.onsubmit = async e => {
     e.preventDefault(); const fd = new FormData(f);
     if (!draft.before && !draft.after) return toast('Dodaj przynajmniej zdjęcie PRZED');
+    if (part.after !== draft.after) part.photoRevision = uid();
     Object.assign(part, draft);
-    part.step = parseInt(fd.get('step'), 10) || part.step;
+    const requested = Number(fd.get('step') || part.step);
+    if (!Number.isSafeInteger(requested) || requested < 1) return toast('Podaj poprawny numer kroku');
+    if (requested !== part.step && siblings.some(p => p.id !== part.id && p.step === requested)) return toast('Ten numer kroku jest już zajęty');
+    part.step = requested;
     part.name = (fd.get('name') || '').trim() || `Część ${part.step}`;
     part.group = (fd.get('group') || '').trim();
     part.notes = (fd.get('notes') || '').trim();
@@ -742,7 +817,7 @@ async function viewPart(id) {
   const car = await get('cars', p.carId); if (!car) return go('#/', true);
   const sib = (await partsOf(p.carId)).sort((a, b) => a.step - b.step);
   const i = sib.findIndex(x => x.id === id), prev = sib[i - 1], next = sib[i + 1];
-  setBar(`${p.step}. ${p.name}`, `#/car/${p.carId}`, `<a class="txtbtn" href="#/part/${id}/edit">Edycja</a>`);
+  setBar(`${p.step}. ${p.name}`, stack.at(-2) === `#/car/${p.carId}/mount` ? stack.at(-2) : `#/car/${p.carId}`, `<a class="txtbtn" href="#/part/${id}/edit">Edycja</a>`);
   app.innerHTML = `
     <div class="photo-main" id="pm">${p.before ? '<span class="tag acc">PRZED – tak ma być zamontowane</span>' : '<p class="empty">Brak zdjęcia PRZED</p>'}</div>
     ${p.before ? `<button class="btn primary" id="ghost" style="width:100%;margin-top:8px">${ic('layers')}Porównaj na żywo z PRZED (nakładka)</button>
@@ -752,7 +827,7 @@ async function viewPart(id) {
     <h2 class="sec">Notatki głosowe</h2>
     ${(p.voices || []).map((v, k) => `<div class="voice"><audio controls preload="metadata" src="${blobUrl(v.blob)}"></audio><span class="meta">${fmtTime(v.dur || 0)}</span><button data-delvoice="${k}" aria-label="Usuń notatkę">${svg('trash')}</button></div>`).join('')}
     <button class="btn" id="voice" style="width:100%">${ic('mic')}Nagraj notatkę głosową</button>
-    <p class="meta">${esc(carName(car))}${p.group ? ` · ${esc(p.group)}` : ''} · krok ${p.step} z ${sib.length}</p>
+    <p class="meta">${esc(carName(car))}${p.group ? ` · ${esc(p.group)}` : ''} · pozycja ${i + 1} z ${sib.length}</p>
     <button class="btn big ${p.mounted ? 'ok' : ''}" id="mnt">${p.mounted ? ic('check') + 'Zamontowane' : ic('tool') + 'Oznacz jako zamontowane'}</button>
     <div class="row" style="margin-top:10px">
       ${prev ? `<button class="btn" data-nav="${prev.id}">${svg('left')}Krok ${prev.step}</button>` : ''}
@@ -772,7 +847,7 @@ async function viewPart(id) {
     $('#ghost').onclick = async () => {
       const c = await annotatedCanvas(p.before, p.shapes);
       const r = await inAppCamera({ ghost: c.toDataURL('image/jpeg', 0.85), title: 'Ustaw telefon tak jak na zdjęciu PRZED. Dotknij ekranu, aby pokazać/ukryć nakładkę.' });
-      if (r === 'mounted') { p.mounted = true; await put('parts', p); toast(`Krok ${p.step} zamontowany`); router(); }
+      if (r === 'mounted') { await editPart(id, row => { row.mounted = true; }); toast(`Krok ${p.step} zamontowany`); router(); }
     };
     const cv = await annotatedCanvas(p.before, p.shapes);
     const pm = $('#pm'); if (!pm) return;
@@ -786,10 +861,11 @@ async function viewPart(id) {
   app.querySelectorAll('[data-full]').forEach(b => b.onclick = () => showFull(blobUrl(p[b.dataset.full])));
   app.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => {
     const ph = await getPhoto(true); if (!ph) return;
+    if (b.dataset.add === 'after') p.photoRevision = uid();
     p[b.dataset.add] = ph; p.updated = Date.now(); await put('parts', p); await touchCar(p.carId); router();
   });
   app.querySelectorAll('[data-nav]').forEach(b => b.onclick = () => go(`#/part/${b.dataset.nav}`, true));
-  $('#mnt').onclick = async () => { p.mounted = !p.mounted; await put('parts', p); router(); };
+  $('#mnt').onclick = async () => { await editPart(id, row => { row.mounted = !row.mounted; }); router(); };
   $('#del').onclick = async () => {
     if (await confirmDel(`Część „${p.name}” i jej zdjęcia`)) { await del('parts', id); await touchCar(p.carId); toast('Część usunięta'); go(`#/car/${p.carId}`, true); }
   };
@@ -799,27 +875,53 @@ async function viewPart(id) {
 async function viewMount(carId) {
   const car = await get('cars', carId); if (!car) return go('#/', true);
   const parts = (await partsOf(carId)).sort((a, b) => b.step - a.step);
-  const done = parts.filter(p => p.mounted).length, n = parts.length;
+  let done = parts.filter(p => p.mounted).length, n = parts.length;
   setBar('Montaż: ' + carName(car), `#/car/${carId}`);
   app.innerHTML = `
-    <div class="card"><b>Zamontowano ${done} z ${n}</b>
+    <div class="card"><b id="total">Zamontowano ${done} z ${n}</b>
       <div class="progress"><i style="width:${n ? done / n * 100 : 0}%"></i></div>
       <div class="meta">Montuj od góry listy – to odwrotna kolejność demontażu. Kliknij część, żeby zobaczyć zdjęcie PRZED.</div></div>
-    ${n && done === n ? '<div class="card ok-box">Wszystko zamontowane. Sprawdź, czy na stole nie zostały żadne śruby!</div>' : ''}
+    <div id="finished" class="card ok-box" ${n && done === n ? "" : "hidden"}>Wszystko zamontowane. Sprawdź, czy na stole nie zostały żadne śruby!</div>
     <div style="margin-top:12px">${parts.map(p => {
       const img = p.after || p.before;
-      return `<div class="mrow ${p.mounted ? 'done' : ''}"><button class="chk" data-t="${p.id}" aria-label="Zamontowane">${p.mounted ? svg('check') : ''}</button>
+      return `<div class="mrow ${p.mounted ? 'done' : ''}"><button class="chk" data-t="${p.id}" aria-pressed="${!!p.mounted}" aria-label="Zamontowane – ${esc(p.name)}">${p.mounted ? svg('check') : ''}</button>
         ${img ? `<img src="${blobUrl(img)}" alt="" loading="lazy">` : ''}
         <a href="#/part/${p.id}"><b>${p.step}. ${esc(p.name)}</b><div class="meta">${esc([p.group, p.notes].filter(Boolean).join(' · ')) || '&nbsp;'}</div></a></div>`;
     }).join('') || '<p class="empty">Brak części.</p>'}</div>
-    ${done ? '<button class="btn ghost" id="rst" style="width:100%;margin-top:16px">Wyzeruj montaż (odznacz wszystko)</button>' : ''}`;
+    <button class="btn ghost" id="rst" ${done ? '' : 'hidden'}>Wyzeruj montaż (odznacz wszystko)</button>`;
+  const byId = new Map(parts.map(p => [p.id, p]));
+  const view = $('#total');
   app.querySelectorAll('[data-t]').forEach(b => b.onclick = async () => {
-    const p = parts.find(x => x.id === b.dataset.t); p.mounted = !p.mounted; await put('parts', p); router();
+    const p = byId.get(b.dataset.t);
+    const mounted = !p.mounted;
+    b.disabled = true;
+    try {
+      await editPart(p.id, row => { row.mounted = mounted; });
+      if (!view.isConnected) return;
+      p.mounted = mounted;
+      done += mounted ? 1 : -1;
+      b.closest('.mrow').classList.toggle('done', mounted);
+      b.setAttribute('aria-pressed', String(mounted));
+      b.innerHTML = mounted ? svg('check') : '';
+      view.textContent = `Zamontowano ${done} z ${n}`;
+      $('.progress i').style.width = (done / n * 100) + '%';
+      $('#finished').hidden = done !== n;
+      $('#rst').hidden = !done;
+    } catch (err) { problem(err); }
+    finally { b.disabled = false; }
   });
   const rst = $('#rst');
   if (rst) rst.onclick = async () => {
     if (await ask('Wyzerować montaż?', 'Wszystkie części zostaną odznaczone jako niezamontowane. Zdjęcia zostają.', [{ label: 'Wyzeruj', value: true, cls: 'primary' }, { label: 'Anuluj', value: false }])) {
-      for (const p of parts) if (p.mounted) { p.mounted = false; await put('parts', p); }
+      await writeBoth((cars, store, guard) => {
+        store.index('carId').openCursor(carId).onsuccess = guard(cursor => {
+          if (!cursor) return;
+          const row = cursor.value;
+          if (row.mounted) cursor.update({ ...row, mounted: false, updated: Date.now() });
+          cursor.continue();
+        });
+        cars.get(carId).onsuccess = guard(c => { if (c) cars.put({ ...c, updated: Date.now() }); });
+      });
       router();
     }
   };
@@ -851,25 +953,74 @@ async function viewReport(carId) {
 
 // ================= Eksport / import (kopia i wymiana między mechanikami) =================
 const blobToDataURL = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(b); });
-const dataURLToBlob = async d => d ? (await fetch(d)).blob() : null;
+function check(valid, message = 'Nieprawidłowa zawartość kopii') {
+  if (!valid) throw new Error(message);
+}
+function validateBackup(data) {
+  check(data?.app === 'przed-po' && data.version === 1 && Array.isArray(data.cars),
+    'Nieznany format lub wersja kopii');
+  const ids = new Set(), cars = new Set();
+  function record(obj, seen, fields) {
+    check(typeof obj?.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(obj.id) &&
+      !seen.has(obj.id) && !(obj.id in Object.prototype), 'Nieprawidłowy lub powtórzony identyfikator');
+    seen.add(obj.id);
+    for (const k of fields) check(obj[k] == null || typeof obj[k] === 'string');
+  }
+  for (const entry of data.cars) {
+    const { car, parts } = entry || {};
+    record(car, cars, ['make','model','year','plate','vin','notes']);
+    check(Array.isArray(parts));
+    for (const p of parts) {
+      record(p, ids, ['name','group','notes']);
+      check(p.carId === car.id && Number.isSafeInteger(p.step) && p.step > 0, 'Błędny samochód lub krok części');
+      check(p.mounted == null || typeof p.mounted === 'boolean');
+      check(Array.isArray(p.voices ?? []) && Array.isArray(p.shapes ?? []));
+      for (const v of p.voices || []) check(v?.blob && Number.isFinite(v.dur ?? 0));
+      for (const a of p.shapes || []) check(Array.isArray(a?.pts) && a.pts.length &&
+        a.pts.every(pt => Array.isArray(pt) && pt.length === 2 && pt.every(Number.isFinite)));
+    }
+  }
+}
+
+async function dataURLToBlob(d, audio = false) {
+  if (d == null) return null;
+  const pattern = audio ? /^data:audio\/(webm|mp4|ogg|aac|wav|mpeg)(;codecs=[^;,]+)?;base64,/i
+    : /^data:image\/(jpeg|png|webp);base64,/i;
+  check(typeof d === 'string' && pattern.test(d), 'Nieprawidłowy format zdjęcia lub nagrania');
+  const blob = await (await fetch(d)).blob();
+  check(blob.size > 0, 'Pusty plik');
+  if (!audio) {
+    if (typeof createImageBitmap === 'function') {
+      const bitmap = await createImageBitmap(blob);
+      bitmap.close?.();
+    } else {
+      const img = new Image();
+      img.src = d;
+      await img.decode();
+    }
+  }
+  return blob;
+}
 
 async function exportCars(cars, fname) {
   toast('Przygotowuję plik…');
-  const data = { app: 'przed-po', version: 1, exported: new Date().toISOString(), cars: [] };
-  for (const car of cars) {
+  const chunks = [`{"app":"przed-po","version":1,"exported":"${new Date().toISOString()}","cars":[`];
+  for (const [i, car] of cars.entries()) {
     const c = { ...car, photo: car.photo ? await blobToDataURL(car.photo) : null };
-    const parts = [];
-    for (const p of await partsOf(car.id)) {
-      const q = { ...p };
+    chunks.push(new Blob([i ? ',' : '', '{"car":', JSON.stringify(c), ',"parts":[']));
+    const rows = await partsOf(car.id);
+    for (const [j, p] of rows.entries()) {
+      if (j % 10 === 0) toast(`Eksport auta ${i+1}/${cars.length}, część ${j+1}/${rows.length}`);
+      const q = { ...p, voices: [] };
       for (const k of PHOTO_KEYS) q[k] = p[k] ? await blobToDataURL(p[k]) : null;
-      q.voices = [];
       for (const v of p.voices || []) q.voices.push({ ...v, blob: await blobToDataURL(v.blob) });
-      delete q.emb; delete q.embSig; // dane rozpoznawania odtworzą się same
-      parts.push(q);
+      delete q.emb; delete q.embSig;
+      chunks.push(new Blob([j ? ',' : '', JSON.stringify(q)]));
     }
-    data.cars.push({ car: c, parts });
+    chunks.push(']}');
   }
-  const file = new File([JSON.stringify(data)], fname, { type: 'application/json' });
+  chunks.push(']}');
+  const file = new File(chunks, fname, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file], title: fname }); return; }
     catch (e) { if (e.name === 'AbortError') return; }
@@ -877,7 +1028,7 @@ async function exportCars(cars, fname) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = fname;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 20000);
-  toast(`Plik zapisany w „Pobranych” (${(file.size / 1048576).toFixed(1)} MB). Możesz go wysłać np. WhatsAppem.`, 5000);
+  toast(`Sprawdź plik w „Pobranych” (${(file.size / 1048576).toFixed(1)} MB). Możesz go wysłać np. WhatsAppem.`, 5000);
 }
 
 async function importFile() {
@@ -885,33 +1036,40 @@ async function importFile() {
   const f = await new Promise(res => { inp.onchange = () => res(inp.files[0] || null); inp.oncancel = () => res(null); inp.click(); });
   if (!f) return;
   toast('Wczytuję…');
-  let data = null;
-  try { data = JSON.parse(await f.text()); } catch { }
-  if (!data || data.app !== 'przed-po' || !Array.isArray(data.cars)) return toast('To nie jest plik z tej aplikacji');
   let n = 0;
-  for (const entry of data.cars) {
-    const car = { ...entry.car };
-    let parts = (entry.parts || []).map(p => ({ ...p }));
-    // najpierw zamiana zdjęć z tekstu na pliki – dopiero potem cokolwiek nadpisujemy
-    car.photo = await dataURLToBlob(car.photo);
-    for (const p of parts) {
-      for (const k of PHOTO_KEYS) p[k] = await dataURLToBlob(p[k]);
-      p.voices = [];
-      for (const v of (entry.parts.find(x => x.id === p.id) || {}).voices || []) p.voices.push({ ...v, blob: await dataURLToBlob(v.blob) });
+  try {
+    const data = JSON.parse(await f.text());
+    validateBackup(data);
+    for (const entry of data.cars) {
+      const car = entry.car;
+      let replace = false;
+      if (await get('cars', car.id)) {
+        const ch = await ask('To auto już jest w telefonie', `„${carName(car)}” jest już zapisane. Co zrobić z wersją z pliku?`, [
+          { label: 'Zastąp moją wersję wersją z pliku', value: 'replace', cls: 'danger' },
+          { label: 'Dodaj jako osobne auto (kopia)', value: 'copy' },
+          { label: 'Pomiń', value: 'skip' }]);
+        if (!ch || ch === 'skip') continue;
+        replace = ch === 'replace';
+        if (!replace) {
+          car.id = uid(); car.model = (car.model || '') + ' (kopia)';
+          for (const p of entry.parts) { p.id = uid(); p.carId = car.id; }
+        }
+      }
+      car.photo = await dataURLToBlob(car.photo);
+      for (const p of entry.parts) {
+        for (const k of PHOTO_KEYS) p[k] = await dataURLToBlob(p[k]);
+        for (const v of p.voices || []) v.blob = await dataURLToBlob(v.blob, true);
+        delete p.emb; delete p.embSig;
+      }
+      car.updated = Date.now();
+      await replaceCar(car.id, car, entry.parts, replace);
+      n++;
     }
-    if (await get('cars', car.id)) {
-      const ch = await ask('To auto już jest w telefonie', `„${carName(car)}” jest już zapisane. Co zrobić z wersją z pliku?`, [
-        { label: 'Zastąp moją wersję wersją z pliku', value: 'replace', cls: 'danger' },
-        { label: 'Dodaj jako osobne auto (kopia)', value: 'copy' },
-        { label: 'Pomiń', value: 'skip' }]);
-      if (!ch || ch === 'skip') continue;
-      if (ch === 'replace') await deleteCar(car.id);
-      else { car.id = uid(); car.model = (car.model || '') + ' (kopia)'; parts = parts.map(p => ({ ...p, id: uid(), carId: car.id })); }
-    }
-    car.updated = Date.now();
-    await put('cars', car);
-    for (const p of parts) await put('parts', p);
-    n++;
+  } catch (err) {
+    if (n) router();
+    toast(`Import przerwany. Zapisane auta: ${n}. ` + (err.name === 'QuotaExceededError' ?
+      'Brak miejsca.' : err.name === 'ConstraintError' ? 'Konflikt identyfikatorów.' : err.message), 8000);
+    return;
   }
   toast(n ? `Wczytano ${n} ${plAuto(n)}` : 'Nic nie wczytano', 3500);
   router();
