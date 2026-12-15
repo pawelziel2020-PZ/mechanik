@@ -173,14 +173,14 @@ function replaceCar(id, car, rows, replace, expected) {
 }
 const deleteCar = id => replaceCar(id, null, [], true);
 
-function editPart(id, change, touch = true) {
+function editPart(id, change, field = 'mounted') {
   return writeBoth((cars, parts, guard) => {
     parts.get(id).onsuccess = guard(row => {
-      if (!row && touch) throw new Error('Część została usunięta. Odśwież listę.');
+      if (!row && field) throw new Error('Część została usunięta. Odśwież listę.');
       if (!row || change(row) === false) return;
-      if (touch) { mark(row,'mounted'); row.updated = Date.now(); }
+      if (field) { mark(row,field); row.updated = Date.now(); }
       parts.put(row);
-      if (touch) cars.get(row.carId).onsuccess = guard(car => {
+      if (field) cars.get(row.carId).onsuccess = guard(car => {
         if (car) { car.updated = row.updated; cars.put(car); }
       });
     });
@@ -666,7 +666,7 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; const b = $('#inst'); if (b) b.hidden = false; });
 
 async function viewHome() {
-  setBar('Mechanik 2.0', null);
+  setBar('Mechanik 2.1', null);
   const cars = (await all('cars')).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   let list = '', anyAfter = false;
   for (const c of cars) {
@@ -743,13 +743,32 @@ async function viewCarForm(id) {
 
 // ================= Ekran: auto (lista części) =================
 const carFilter = {};
+const conditions = new Map([
+  ['', '⚪ Bez oceny'],
+  ['ok', '🟢 Sprawna'],
+  ['repair', '🟡 Do naprawy'],
+  ['replace', '🔴 Do wymiany'],
+  ['ordered', '🟠 Zamówiona'],
+  ['delivered', '🔵 Dostarczona'],
+  ['check', '🟣 Do sprawdzenia']
+]);
+const conditionLabel = p => conditions.get(p.condition || '');
+const conditionFilter = new Map();
+function conditionSelect(value, counts) {
+  const options = counts ? [['*','Wszystkie statusy'], ...conditions] : [...conditions];
+  return `<label class="f" style="display:block;margin:10px 0">
+    <span>${counts ? 'Filtr statusu' : 'Status techniczny'}</span>
+    <select name="condition" class="btn" style="display:block;width:100%;text-align:left;padding:10px;color-scheme:dark">
+      ${options.map(([key,label]) => `<option value="${key}" ${key === value ? 'selected' : ''}>${label}${counts ? ' (' + (counts.get(key) || 0) + ')' : ''}</option>`).join('')}
+    </select></label>`;
+}
 function partCard(p) {
   const img = p.after || p.before;
   return `<div class="part ${p.after ? '' : 'pending'}" data-href="#/part/${p.id}">
     <div class="img">${img ? `<img src="${blobUrl(img)}" alt="" loading="lazy">` : ''}
       <span class="step">${p.step}</span>${p.mounted ? `<span class="done">${svg('check')}</span>` : ''}
       ${p.after ? '' : `<button class="btn primary addpo" data-addpo="${p.id}">${ic('camera')}Zdjęcie PO</button>`}</div>
-    <div class="cap"><div>${esc(p.name)}</div><small>${p.after ? esc(p.group || ' ') : 'czeka na zdjęcie PO'}</small></div></div>`;
+    <div class="cap"><div>${esc(p.name)}</div><span style="display:block;font-size:14px;margin:4px 0">${conditionLabel(p)}</span><small>${p.after ? esc(p.group || ' ') : 'czeka na zdjęcie PO'}</small></div></div>`;
 }
 async function viewCar(id) {
   const car = await get('cars', id); if (!car) return go('#/', true);
@@ -761,7 +780,14 @@ async function viewCar(id) {
   const pend = parts.filter(p => !p.after).length, mounted = parts.filter(p => p.mounted).length;
   let flt = carFilter[id] || 'all';
   if ((flt === 'pending' && !pend) || (flt.startsWith('g:') && !counts.has(flt.slice(2)))) flt = 'all';
-  const show = parts.filter(p => flt === 'all' || (flt === 'pending' ? !p.after : 'g:' + p.group === flt));
+  const subset = parts.filter(p => flt === 'all' || (flt === 'pending' ? !p.after : 'g:' + p.group === flt));
+  const totals = new Map([['*',subset.length]]);
+  for (const row of subset) {
+    const key = row.condition || '';
+    totals.set(key,(totals.get(key) || 0)+1);
+  }
+  const selected = conditionFilter.get(id) ?? '*';
+  const show = subset.filter(p => selected === '*' || (p.condition || '') === selected);
   const chips = [['all', `Wszystkie (${parts.length})`], ...(pend ? [['pending', `Czeka na PO (${pend})`]] : []),
     ...groups.map(g => ['g:' + g, `${g} (${counts.get(g)})`])];
   app.innerHTML = `
@@ -772,10 +798,14 @@ async function viewCar(id) {
     </div>
     <p class="hint">Szybko: zrób zdjęcie PRZED, odkręć część, potem kliknij przy niej „Zdjęcie PO”. Nazwę i notatki dopiszesz później.</p>
     ${parts.length ? `<div class="chips">${chips.map(([v, l]) => `<button class="chip ${v === flt ? 'on' : ''}" data-f="${esc(v)}">${esc(l)}</button>`).join('')}</div>
-      <div class="grid">${show.map(partCard).join('')}</div>`
+      ${conditionSelect(selected, totals)}
+      ${show.length ? `<div class="grid">${show.map(partCard).join('')}</div>` : '<p class="empty">Brak części z tym statusem.</p><button id="clearStatus" class="btn">Pokaż wszystkie statusy</button>'}`
       : '<p class="empty">Brak części. Zacznij od zdjęcia PRZED demontażem.</p>'}
     <h2 class="sec">Udostępnianie i raport</h2>
     <div class="row"><button class="btn" id="exp">${ic('share')}Wyślij auto</button><a class="btn" href="#/car/${id}/report">${ic('file')}Raport PDF</a></div>`;
+  const filter = $('select[name=condition]');
+  if (filter) filter.onchange = () => { conditionFilter.set(id,filter.value); router(); };
+  if ($('#clearStatus')) $('#clearStatus').onclick = () => { conditionFilter.delete(id); router(); };
   $('#qb').onclick = () => quickBefore(id);
   if ($('#rec')) $('#rec').onclick = () => recognize(id);
   $('#exp').onclick = async () => exportCars([await get('cars',id)], `auto-${slug(carName(car)) || 'bez-nazwy'}-${today()}.json`);
@@ -811,6 +841,7 @@ async function viewPartForm(id, carId) {
   const groups = [...new Set(siblings.map(p => p.group).filter(Boolean))];
   setBar(id ? 'Edytuj część' : 'Nowa część', id ? `#/part/${id}` : `#/car/${carId}`);
   app.innerHTML = `<form id="f" autocomplete="off">
+    ${conditionSelect(part.condition || '')}
     ${slotHtml('before', '1. PRZED demontażem – część na swoim miejscu', draft.before, 'Zrób zdjęcie, zanim cokolwiek odkręcisz')}
     ${slotHtml('after', '2. PO demontażu – sama część', draft.after, 'Możesz dodać później')}
     <details style="margin:12px 0"><summary class="btn">Dodatkowe ujęcia do AI · bok i tył</summary>
@@ -842,6 +873,7 @@ async function viewPartForm(id, carId) {
     if (!Number.isSafeInteger(requested) || requested < 1) return toast('Podaj poprawny numer kroku');
     if (requested !== part.step && siblings.some(p => p.id !== part.id && p.step === requested)) return toast('Ten numer kroku jest już zajęty');
     part.step = requested;
+    part.condition = fd.get('condition');
     part.name = (fd.get('name') || '').trim() || `Część ${part.step}`;
     part.group = (fd.get('group') || '').trim();
     part.notes = (fd.get('notes') || '').trim();
@@ -865,6 +897,7 @@ async function viewPart(id) {
   const i = sib.findIndex(x => x.id === id), prev = sib[i - 1], next = sib[i + 1];
   setBar(`${p.step}. ${p.name}`, stack.at(-2) === `#/car/${p.carId}/mount` ? stack.at(-2) : `#/car/${p.carId}`, `<a class="txtbtn" href="#/part/${id}/edit">Edycja</a>`);
   app.innerHTML = `
+    ${conditionSelect(p.condition || '')}
     <div class="photo-main" id="pm">${p.before ? '<span class="tag acc">PRZED – tak ma być zamontowane</span>' : '<p class="empty">Brak zdjęcia PRZED</p>'}</div>
     ${p.before ? `<button class="btn primary" id="ghost" style="width:100%;margin-top:8px">${ic('layers')}Porównaj na żywo z PRZED (nakładka)</button>
     <button class="btn" id="ann" style="width:100%;margin-top:8px">${ic('pen')}Zaznacz na zdjęciu (strzałka, kółko, tekst)</button>` : ''}
@@ -883,6 +916,17 @@ async function viewPart(id) {
     </div>
     <button class="btn danger" id="del" style="width:100%;margin-top:30px">${ic('trash')}Usuń tę część</button>`;
 
+  const status = $('select[name=condition]');
+  status.onchange = async () => {
+    const value = status.value;
+    status.disabled = true;
+    try {
+      await editPart(id, row => { row.condition = value; }, 'condition');
+      toast('Zapisano · ' + conditions.get(value));
+      if (status.isConnected) await router();
+    } catch (err) { status.value = p.condition || ''; problem(err); }
+    finally { status.disabled = false; }
+  };
   $('#voice').onclick = async () => {
     const v = await recordVoice(); if (!v) return;
     mark(p,'voices'); p.voices = [...(p.voices || []), v]; p.updated = Date.now(); await put('parts', p); await touchCar(p.carId); toast('Notatka głosowa zapisana'); router();
@@ -934,7 +978,7 @@ async function viewMount(carId) {
       const img = p.after || p.before;
       return `<div class="mrow ${p.mounted ? 'done' : ''}"><button class="chk" data-t="${p.id}" aria-pressed="${!!p.mounted}" aria-label="Zamontowane – ${esc(p.name)}">${p.mounted ? svg('check') : ''}</button>
         ${img ? `<img src="${blobUrl(img)}" alt="" loading="lazy">` : ''}
-        <a href="#/part/${p.id}"><b>${p.step}. ${esc(p.name)}</b><div class="meta">${esc([p.group, p.notes].filter(Boolean).join(' · ')) || '&nbsp;'}</div></a></div>`;
+        <a href="#/part/${p.id}"><b>${p.step}. ${esc(p.name)}</b><div style="font-size:14px">${conditionLabel(p)}</div><div class="meta">${esc([p.group, p.notes].filter(Boolean).join(' · ')) || '&nbsp;'}</div></a></div>`;
     }).join('') || '<p class="empty">Brak części.</p>'}</div>
     <button class="btn ghost" id="rst" ${done ? '' : 'hidden'}>Wyzeruj montaż (odznacz wszystko)</button>`;
   const byId = new Map(parts.map(p => [p.id, p]));
@@ -986,6 +1030,7 @@ async function viewReport(carId) {
   for (const p of parts) {
     const before = p.before ? (p.shapes && p.shapes.length ? (await annotatedCanvas(p.before, p.shapes)).toDataURL('image/jpeg', 0.85) : blobUrl(p.before)) : '';
     html += `<section class="rp"><h3>${p.step}. ${esc(p.name)}${p.group ? ` <small>· ${esc(p.group)}</small>` : ''}</h3>
+      <p>Status techniczny · ${conditionLabel(p)}</p>
       ${p.notes ? `<p class="notes">${esc(p.notes)}</p>` : ''}
       <div class="rp-imgs">${fig(before, 'Przed demontażem')}${fig(p.after && blobUrl(p.after), 'Po demontażu')}${fig(p.side && blobUrl(p.side), 'Bok')}${fig(p.rear && blobUrl(p.rear), 'Tył')}${fig(p.fasteners && blobUrl(p.fasteners), 'Śruby / elementy złączne')}</div></section>`;
   }
@@ -1007,7 +1052,7 @@ function check(valid, message = 'Nieprawidłowa zawartość kopii') {
 // Synchronizacja plikowa. Historia zmian jest osobna dla każdego pola.
 // Zbiory identyfikatorów pozwalają porównywać wersje bez zegarów telefonów.
 const carFields = {make:'Marka',model:'Model',plate:'Rejestracja',vin:'VIN',year:'Rok',notes:'Notatki',photo:'Zdjęcie auta'};
-const partFields = {step:'Krok',name:'Nazwa',group:'Grupa',notes:'Notatki',mounted:'Montaż',before:'PRZED i zaznaczenia',after:'Ujęcia PO',fasteners:'Śruby',voices:'Nagrania'};
+const partFields = {condition:'Status techniczny',step:'Krok',name:'Nazwa',group:'Grupa',notes:'Notatki',mounted:'Montaż',before:'PRZED i zaznaczenia',after:'Ujęcia PO',fasteners:'Śruby',voices:'Nagrania'};
 const fieldsOf = k => k === 'before' ? ['before','shapes'] : k === 'after' ? VIEWS : [k];
 const mechanic = () => localStorage.getItem('mechanik-name') || 'Mechanik';
 function mark(row, ...keys) {
@@ -1061,6 +1106,7 @@ async function equalValue(a,b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 async function sameField(a,b,key) {
+  if (key === 'condition') return (a.condition || '') === (b.condition || '');
   if (key === 'voices') {
     const x = a.voices || [], y = b.voices || [];
     if (x.length !== y.length) return false;
@@ -1071,6 +1117,7 @@ async function sameField(a,b,key) {
   return true;
 }
 function fieldText(row,key) {
+  if (key === 'condition') return conditionLabel(row);
   if (key === 'mounted') return row.mounted ? 'zamontowane' : 'do montażu';
   if (key === 'voices') return 'Nagrań: ' + (row.voices?.length || 0);
   if (key === 'photo' || PHOTO_KEYS.includes(key)) return 'Zdjęć: ' + fieldsOf(key).filter(k=>row[k] instanceof Blob).length;
@@ -1203,6 +1250,7 @@ function validateBackup(data) {
     for (const p of parts) {
       record(p, ids, ['name','group','notes']);
       validateHistory(p,partFields);
+      check(conditions.has(p.condition ?? ''),'Nieznany status techniczny');
       check(!removed.has(p.id));
       check(p.carId === car.id && Number.isSafeInteger(p.step) && p.step > 0, 'Błędny samochód lub krok części');
       check(p.mounted == null || typeof p.mounted === 'boolean');
