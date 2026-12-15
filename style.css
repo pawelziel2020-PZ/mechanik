@@ -164,6 +164,33 @@ input:focus,textarea:focus{outline:2px solid var(--acc);border-color:transparent
 .shutter:active{transform:scale(.9)}
 .cam-side{width:88px;display:flex;flex-direction:column;align-items:center;gap:4px;background:none;border:0;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 
+/* Nakładka „ducha” */
+.cam-ghost{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:auto;z-index:1;transition:opacity .15s}
+.cam-title{position:absolute;z-index:2;left:12px;right:12px;top:calc(70px + env(safe-area-inset-top));text-align:center;color:#fff;font-weight:700;background:rgba(0,0,0,.55);border-radius:12px;padding:8px 12px}
+.cam-bottom.ghost{flex-direction:column;align-items:stretch}
+.ghost-ctl{display:flex;align-items:center;gap:12px;color:#fff;font-weight:600;font-size:14px}
+.ghost-ctl input{flex:1;min-height:0;padding:0;border:0;background:none;accent-color:var(--acc)}
+
+/* Notatki głosowe */
+.voice{display:flex;align-items:center;gap:8px;background:var(--card);border-radius:var(--r);padding:8px;margin-bottom:8px}
+.voice audio{flex:1;min-width:0;height:44px}
+.voice .meta{flex:none}
+.voice button{flex:none;width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--bad);display:grid;place-items:center;cursor:pointer}
+.rec{text-align:center}
+.rec-dot{width:90px;height:90px;border-radius:50%;background:var(--bad);margin:10px auto 14px;animation:pulse 1.2s infinite}
+.rec-time{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+@keyframes pulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(.85);opacity:.6}}
+
+/* Wyniki rozpoznawania */
+.spinner{width:56px;height:56px;border-radius:50%;border:6px solid var(--card2);border-top-color:var(--acc);margin:12px auto;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.match{display:flex;gap:12px;align-items:center;background:var(--card2);border-radius:var(--r);padding:8px;margin-top:8px;cursor:pointer;border:2px solid transparent}
+.match.best{border-color:var(--acc)}
+.match img{width:76px;height:76px;object-fit:cover;border-radius:10px;flex:none}
+.match .bar{height:8px;background:var(--bg);border-radius:99px;overflow:hidden;margin-top:6px}
+.match .bar i{display:block;height:100%;background:var(--acc)}
+.match-q{width:100%;max-height:180px;object-fit:contain;border-radius:10px;background:#000}
+
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,200%);background:#f2f3f5;color:#111;padding:12px 18px;border-radius:12px;font-weight:600;z-index:80;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.4)}
 #toast.show{transform:translate(-50%,0)}
 

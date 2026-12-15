@@ -35,6 +35,10 @@ const ICONS = {
   circle: '<circle cx="12" cy="12" r="8"/>',
   type: '<path d="M4 7V4h16v3M9 20h6M12 4v16"/>',
   flash: '<path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z"/><path d="M6 6h12M12 12v2"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/>',
+  layers: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.5"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   left: '<path d="m15 18-6-6 6-6"/>',
   right: '<path d="m9 18 6-6-6-6"/>',
 };
@@ -134,25 +138,39 @@ async function resizeImage(file, max = 1000, q = 0.82) {
 // więc Android nie zamyka jej z braku pamięci. Zwraca: Blob (zdjęcie), null (anulowano),
 // {gallery:true} albo {system:true} (gdy użytkownik wybrał inną drogę lub aparat jest niedostępny).
 let camStop = null;
-function inAppCamera() {
+// opts.ghost – obraz nakładany półprzezroczyście na podgląd (porównanie z PRZED przy montażu)
+// opts.title – podpis u góry ekranu
+function inAppCamera(opts = {}) {
+  const ghost = opts.ghost || null;
   return new Promise(async res => {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return res({ system: true });
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (ghost) { toast('Aparat niedostępny w tej przeglądarce'); return res(null); }
+      return res({ system: true });
+    }
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
     } catch (e) {
-      toast(e && e.name === 'NotAllowedError' ? 'Brak zgody na aparat – otwieram aparat systemowy' : 'Nie udało się włączyć aparatu – otwieram aparat systemowy', 3500);
+      const denied = e && e.name === 'NotAllowedError';
+      if (ghost) { toast(denied ? 'Brak zgody na aparat' : 'Nie udało się włączyć aparatu', 3500); return res(null); }
+      toast(denied ? 'Brak zgody na aparat – otwieram aparat systemowy' : 'Nie udało się włączyć aparatu – otwieram aparat systemowy', 3500);
       return res({ system: true });
     }
     const track = stream.getVideoTracks()[0];
     const caps = track.getCapabilities ? track.getCapabilities() : {};
     const m = document.createElement('div'); m.className = 'cam';
     m.innerHTML = `<video playsinline muted autoplay></video><canvas hidden></canvas>
+      ${ghost ? `<img class="cam-ghost" src="${ghost}" alt="" style="opacity:.45">` : ''}
       <div class="cam-top">
         <button class="cam-btn round" data-a="close" aria-label="Zamknij">${svg('x')}</button>
         ${caps.torch ? `<button class="cam-btn" data-a="torch">${svg('flash')}<span>Latarka</span></button>` : ''}
-        <button class="cam-btn" data-a="system">${svg('camera')}<span>Aparat telefonu</span></button>
+        ${ghost ? '' : `<button class="cam-btn" data-a="system">${svg('camera')}<span>Aparat telefonu</span></button>`}
       </div>
+      ${opts.title ? `<div class="cam-title">${esc(opts.title)}</div>` : ''}
+      ${ghost ? `<div class="cam-bottom ghost" data-mode="ghost">
+        <label class="ghost-ctl"><span>Nakładka PRZED</span><input type="range" min="0" max="90" value="45" aria-label="Przezroczystość nakładki"></label>
+        <div class="row2"><button class="btn" data-a="close">${ic('x')}Zamknij</button><button class="btn ok" data-a="mounted">${ic('check')}Zamontowane</button></div>
+      </div>` : ''}
       ${caps.zoom && caps.zoom.max > caps.zoom.min ? `<div class="cam-zoom"><span>1×</span><input type="range" min="${caps.zoom.min}" max="${Math.min(caps.zoom.max, 8)}" step="${caps.zoom.step || 0.1}" value="${caps.zoom.min}" aria-label="Zoom"><span>${Math.round(Math.min(caps.zoom.max, 8))}×</span></div>` : ''}
       <div class="cam-bottom" data-mode="live">
         <button class="cam-side" data-a="gallery">${ic('photo')}<span>Galeria</span></button>
@@ -172,10 +190,18 @@ function inAppCamera() {
     camStop = () => close(null);
     const zoom = $('.cam-zoom input', m);
     if (zoom) zoom.oninput = () => track.applyConstraints({ advanced: [{ zoom: +zoom.value }] }).catch(() => { });
+    if (ghost) {
+      mode('ghost');
+      const gi = $('.cam-ghost', m), gr = $('.ghost-ctl input', m);
+      gr.oninput = () => { gi.style.opacity = gr.value / 100; };
+      // dotknięcie obrazu: szybkie przełączenie nakładki (pokaż / ukryj)
+      m.addEventListener('click', e => { if (e.target === video || e.target === gi) gi.style.opacity = (+gi.style.opacity > 0.02 ? 0 : gr.value / 100); });
+    }
     m.addEventListener('click', async e => {
       const b = e.target.closest('[data-a]'); if (!b) return;
       const a = b.dataset.a;
       if (a === 'close') close(null);
+      else if (a === 'mounted') close('mounted');
       else if (a === 'system') close({ system: true });
       else if (a === 'gallery') close({ gallery: true });
       else if (a === 'torch') {
@@ -197,15 +223,123 @@ function inAppCamera() {
   });
 }
 
-async function getPhoto(camera) {
+async function getPhoto(camera, opts) {
   if (camera) {
-    const r = await inAppCamera();
+    const r = await inAppCamera(opts);
     if (r instanceof Blob) return r;
     if (!r) return null;
     camera = !r.gallery;
   }
   const f = await pickPhoto(camera); if (!f) return null;
   try { return await resizeImage(f); } catch { toast('Nie udało się wczytać zdjęcia'); return null; }
+}
+
+// ================= Notatki głosowe =================
+let recStop = null;
+const fmtTime = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+async function recordVoice() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { toast('Nagrywanie niedostępne w tej przeglądarce'); return null; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { toast(e && e.name === 'NotAllowedError' ? 'Brak zgody na mikrofon' : 'Nie udało się włączyć mikrofonu'); return null; }
+  const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+  const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 });
+  const chunks = []; rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  return new Promise(res => {
+    const MAX = 180, t0 = Date.now(); let cancel = false;
+    const m = document.createElement('div'); m.className = 'modal';
+    m.innerHTML = `<div class="dialog rec"><h2>Nagrywam…</h2><div class="rec-dot"></div><div class="rec-time">0:00</div>
+      <p class="meta">Mów normalnie, telefon może leżeć obok. Maks. 3 minuty.</p>
+      <div class="dialog-btns"><button class="btn primary big" data-a="save">${ic('stop')}Zakończ i zapisz</button><button class="btn" data-a="cancel">Anuluj</button></div></div>`;
+    document.body.appendChild(m);
+    const secs = () => Math.round((Date.now() - t0) / 1000);
+    const iv = setInterval(() => { const s = secs(); const el = $('.rec-time', m); if (el) el.textContent = fmtTime(s); if (s >= MAX && rec.state === 'recording') rec.stop(); }, 300);
+    rec.onstop = () => {
+      clearInterval(iv); stream.getTracks().forEach(t => t.stop()); m.remove(); recStop = null;
+      if (cancel || !chunks.length) return res(null);
+      res({ blob: new Blob(chunks, { type: rec.mimeType || type || 'audio/webm' }), dur: secs(), created: Date.now() });
+    };
+    m.addEventListener('click', e => {
+      const b = e.target.closest('[data-a]'); if (!b) return;
+      if (b.dataset.a === 'cancel') cancel = true;
+      if (rec.state !== 'inactive') rec.stop();
+    });
+    recStop = () => { cancel = true; if (rec.state !== 'inactive') rec.stop(); };
+    rec.start(1000);
+  });
+}
+
+// ================= Rozpoznawanie części po zdjęciu (AI w telefonie – MediaPipe od Google) =================
+// Za pierwszym razem pobiera się ok. 18 MB (biblioteka + model), potem działa bez internetu.
+const MP_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0';
+const MP_MODEL = 'https://storage.googleapis.com/mediapipe-models/image_embedder/mobilenet_v3_small/float32/1/mobilenet_v3_small.tflite';
+let embedderP = null;
+function getEmbedder() {
+  if (!embedderP) embedderP = (async () => {
+    const { FilesetResolver, ImageEmbedder } = await import(`${MP_CDN}/vision_bundle.mjs`);
+    const vision = await FilesetResolver.forVisionTasks(`${MP_CDN}/wasm`);
+    const make = delegate => ImageEmbedder.createFromOptions(vision, { baseOptions: { modelAssetPath: MP_MODEL, delegate }, runningMode: 'IMAGE', l2Normalize: true });
+    try { return await make('GPU'); } catch { return await make('CPU'); }
+  })().catch(err => { embedderP = null; throw err; });
+  return embedderP;
+}
+// Zmniejsza obraz do ~320 px i (opcjonalnie) obraca – część na stole może leżeć dowolnie
+function smallCanvas(bmp, angle = 0) {
+  const k = Math.min(1, 320 / Math.max(bmp.width, bmp.height));
+  const w = Math.round(bmp.width * k), h = Math.round(bmp.height * k), side = angle % 180 !== 0;
+  const c = document.createElement('canvas'); c.width = side ? h : w; c.height = side ? w : h;
+  const x = c.getContext('2d'); x.translate(c.width / 2, c.height / 2); x.rotate(angle * Math.PI / 180); x.drawImage(bmp, -w / 2, -h / 2, w, h);
+  return c;
+}
+const vec = (emb, img) => Array.from(emb.embed(img).embeddings[0].floatEmbedding);
+const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+const blobSig = b => `${b.size}-${b.type}`;
+
+async function recognize(carId) {
+  const parts = (await partsOf(carId)).filter(p => p.after);
+  if (!parts.length) return toast('Najpierw dodaj zdjęcia PO – to z nimi porównuję część', 3500);
+  const ph = await getPhoto(true, { title: 'Zrób zdjęcie części, którą chcesz rozpoznać' });
+  if (!ph) return;
+  const m = document.createElement('div'); m.className = 'modal';
+  m.innerHTML = `<div class="dialog" style="text-align:center"><h2>Rozpoznaję część</h2><div class="spinner"></div><p class="meta" id="rmsg"></p></div>`;
+  document.body.appendChild(m);
+  const msg = t => { const el = $('#rmsg', m); if (el) el.textContent = t; };
+  try {
+    msg(embedderP ? 'Chwileczkę…' : 'Uruchamiam rozpoznawanie. Za pierwszym razem pobiera się ok. 18 MB – potem działa bez internetu.');
+    const emb = await getEmbedder();
+    let i = 0;
+    for (const p of parts) {
+      i++;
+      if (!p.emb || p.embSig !== blobSig(p.after)) {
+        msg(`Uczę się Twoich części… ${i}/${parts.length}`);
+        const bmp = await createImageBitmap(p.after);
+        p.emb = vec(emb, smallCanvas(bmp)); p.embSig = blobSig(p.after); if (bmp.close) bmp.close();
+        await put('parts', p);
+      }
+    }
+    msg('Porównuję…');
+    const qb = await createImageBitmap(ph);
+    const qs = [0, 90, 180, 270].map(a => vec(emb, smallCanvas(qb, a)));
+    if (qb.close) qb.close();
+    const scored = parts.map(p => ({ p, s: Math.max(...qs.map(q => dot(q, p.emb))) })).sort((a, b) => b.s - a.s).slice(0, 3);
+    if (!m.isConnected) return;
+    const pct = s => Math.max(0, Math.min(100, Math.round(s * 100)));
+    m.innerHTML = `<div class="dialog"><h2>Najbardziej pasuje</h2>
+      <img class="match-q" src="${blobUrl(ph)}" alt="Twoje zdjęcie">
+      ${scored.map((r, k) => `<div class="match ${k ? '' : 'best'}" data-id="${r.p.id}">
+        <img src="${blobUrl(r.p.after)}" alt="">
+        <div style="flex:1;min-width:0"><b>${r.p.step}. ${esc(r.p.name)}</b><div class="meta">${esc(r.p.group || '')} dopasowanie ${pct(r.s)}%</div><div class="bar"><i style="width:${pct(r.s)}%"></i></div></div>
+      </div>`).join('')}
+      <p class="meta">Kliknij część, żeby zobaczyć, gdzie i jak była zamontowana.</p>
+      <div class="dialog-btns"><button class="btn" data-a="close">Zamknij</button></div></div>`;
+    m.addEventListener('click', e => {
+      const r = e.target.closest('.match'); if (r) return go(`#/part/${r.dataset.id}`);
+      if (e.target.closest('[data-a="close"]') || e.target === m) m.remove();
+    });
+  } catch (err) {
+    console.error(err); m.remove();
+    toast(navigator.onLine ? 'Nie udało się uruchomić rozpoznawania. Spróbuj ponownie.' : 'Za pierwszym razem potrzebny jest internet, żeby pobrać rozpoznawanie.', 4500);
+  }
 }
 
 // Rysowanie zaznaczeń (współrzędne zapisane jako 0–1, więc pasują do każdej wielkości zdjęcia)
@@ -367,6 +501,7 @@ async function router() {
   if (lastHash !== null) scrollPos[lastHash] = window.scrollY;
   const y = scrollPos[h] || 0;
   if (camStop) camStop();
+  if (recStop) recStop();
   document.querySelectorAll('.modal,.editor,.viewer').forEach(x => x.remove());
   freeUrls();
   for (const [re, fn] of routes) {
@@ -472,6 +607,7 @@ async function viewCar(id) {
     <div class="stack">
       <button class="btn primary big" id="qb">${ic('camera')}Zdjęcie PRZED demontażem</button>
       <div class="row"><a class="btn" href="#/car/${id}/newpart">${ic('plus')}Część z opisem</a><a class="btn" href="#/car/${id}/mount">${ic('tool')}Montaż ${mounted}/${parts.length}</a></div>
+      ${parts.some(p => p.after) ? `<button class="btn big" id="rec">${ic('scan')}Rozpoznaj część po zdjęciu</button>` : ''}
     </div>
     <p class="hint">Szybko: zrób zdjęcie PRZED, odkręć część, potem kliknij przy niej „Zdjęcie PO”. Nazwę i notatki dopiszesz później.</p>
     ${parts.length ? `<div class="chips">${chips.map(([v, l]) => `<button class="chip ${v === flt ? 'on' : ''}" data-f="${esc(v)}">${esc(l)}</button>`).join('')}</div>
@@ -480,6 +616,7 @@ async function viewCar(id) {
     <h2 class="sec">Udostępnianie i raport</h2>
     <div class="row"><button class="btn" id="exp">${ic('share')}Wyślij auto</button><a class="btn" href="#/car/${id}/report">${ic('file')}Raport PDF</a></div>`;
   $('#qb').onclick = () => quickBefore(id);
+  if ($('#rec')) $('#rec').onclick = () => recognize(id);
   $('#exp').onclick = () => exportCars([car], `auto-${slug(carName(car)) || 'bez-nazwy'}-${today()}.json`);
   app.querySelectorAll('.chip').forEach(c => c.onclick = () => { carFilter[id] = c.dataset.f; router(); });
   app.querySelector('.grid')?.addEventListener('click', e => {
@@ -556,9 +693,13 @@ async function viewPart(id) {
   setBar(`${p.step}. ${p.name}`, `#/car/${p.carId}`, `<a class="txtbtn" href="#/part/${id}/edit">Edycja</a>`);
   app.innerHTML = `
     <div class="photo-main" id="pm">${p.before ? '<span class="tag acc">PRZED – tak ma być zamontowane</span>' : '<p class="empty">Brak zdjęcia PRZED</p>'}</div>
-    ${p.before ? `<button class="btn" id="ann" style="width:100%;margin-top:8px">${ic('pen')}Zaznacz na zdjęciu (strzałka, kółko, tekst)</button>` : ''}
+    ${p.before ? `<button class="btn primary" id="ghost" style="width:100%;margin-top:8px">${ic('layers')}Porównaj na żywo z PRZED (nakładka)</button>
+    <button class="btn" id="ann" style="width:100%;margin-top:8px">${ic('pen')}Zaznacz na zdjęciu (strzałka, kółko, tekst)</button>` : ''}
     <div class="thumbs">${thumb('after', 'PO – sama część', p.after)}${thumb('fasteners', 'Śruby', p.fasteners)}</div>
     ${p.notes ? `<div class="card notes" style="margin-top:12px">${esc(p.notes)}</div>` : ''}
+    <h2 class="sec">Notatki głosowe</h2>
+    ${(p.voices || []).map((v, k) => `<div class="voice"><audio controls preload="metadata" src="${blobUrl(v.blob)}"></audio><span class="meta">${fmtTime(v.dur || 0)}</span><button data-delvoice="${k}" aria-label="Usuń notatkę">${svg('trash')}</button></div>`).join('')}
+    <button class="btn" id="voice" style="width:100%">${ic('mic')}Nagraj notatkę głosową</button>
     <p class="meta">${esc(carName(car))}${p.group ? ` · ${esc(p.group)}` : ''} · krok ${p.step} z ${sib.length}</p>
     <button class="btn big ${p.mounted ? 'ok' : ''}" id="mnt">${p.mounted ? ic('check') + 'Zamontowane' : ic('tool') + 'Oznacz jako zamontowane'}</button>
     <div class="row" style="margin-top:10px">
@@ -567,7 +708,20 @@ async function viewPart(id) {
     </div>
     <button class="btn danger" id="del" style="width:100%;margin-top:30px">${ic('trash')}Usuń tę część</button>`;
 
+  $('#voice').onclick = async () => {
+    const v = await recordVoice(); if (!v) return;
+    p.voices = [...(p.voices || []), v]; p.updated = Date.now(); await put('parts', p); toast('Notatka głosowa zapisana'); router();
+  };
+  app.querySelectorAll('[data-delvoice]').forEach(b => b.onclick = async () => {
+    if (!await confirmDel('Ta notatka głosowa')) return;
+    p.voices.splice(+b.dataset.delvoice, 1); await put('parts', p); router();
+  });
   if (p.before) {
+    $('#ghost').onclick = async () => {
+      const c = await annotatedCanvas(p.before, p.shapes);
+      const r = await inAppCamera({ ghost: c.toDataURL('image/jpeg', 0.85), title: 'Ustaw telefon tak jak na zdjęciu PRZED. Dotknij ekranu, aby pokazać/ukryć nakładkę.' });
+      if (r === 'mounted') { p.mounted = true; await put('parts', p); toast(`Krok ${p.step} zamontowany`); router(); }
+    };
     const cv = await annotatedCanvas(p.before, p.shapes);
     const pm = $('#pm'); if (!pm) return;
     pm.prepend(cv);
@@ -656,6 +810,9 @@ async function exportCars(cars, fname) {
     for (const p of await partsOf(car.id)) {
       const q = { ...p };
       for (const k of PHOTO_KEYS) q[k] = p[k] ? await blobToDataURL(p[k]) : null;
+      q.voices = [];
+      for (const v of p.voices || []) q.voices.push({ ...v, blob: await blobToDataURL(v.blob) });
+      delete q.emb; delete q.embSig; // dane rozpoznawania odtworzą się same
       parts.push(q);
     }
     data.cars.push({ car: c, parts });
@@ -685,7 +842,11 @@ async function importFile() {
     let parts = (entry.parts || []).map(p => ({ ...p }));
     // najpierw zamiana zdjęć z tekstu na pliki – dopiero potem cokolwiek nadpisujemy
     car.photo = await dataURLToBlob(car.photo);
-    for (const p of parts) for (const k of PHOTO_KEYS) p[k] = await dataURLToBlob(p[k]);
+    for (const p of parts) {
+      for (const k of PHOTO_KEYS) p[k] = await dataURLToBlob(p[k]);
+      p.voices = [];
+      for (const v of (entry.parts.find(x => x.id === p.id) || {}).voices || []) p.voices.push({ ...v, blob: await dataURLToBlob(v.blob) });
+    }
     if (await get('cars', car.id)) {
       const ch = await ask('To auto już jest w telefonie', `„${carName(car)}” jest już zapisane. Co zrobić z wersją z pliku?`, [
         { label: 'Zastąp moją wersję wersją z pliku', value: 'replace', cls: 'danger' },
