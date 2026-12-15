@@ -92,7 +92,7 @@ function ask(title, msg, buttons, preview) {
     document.body.appendChild(d);
   });
 }
-const confirmDel = what => ask('Usunąć?', `${what} – zostanie trwale usunięte z telefonu. Tego nie da się cofnąć.`,
+const confirmDel = what => ask('Usunąć?', `${what} – ${workspace ? 'zmiana obejmie wspólny warsztat po synchronizacji.' : 'zostanie trwale usunięte z telefonu. Tego nie da się cofnąć.'}`,
   [{ label: 'Usuń', value: true, cls: 'danger' }, { label: 'Anuluj', value: false }]);
 
 const carName = c => {
@@ -108,7 +108,7 @@ const newPart = (carId, step) => ({ id: uid(), carId, step, name: `Część ${st
 let dbp;
 function db() {
   if (!dbp) dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('przed-po', 1);
+    const r = indexedDB.open(workspace ? 'mechanik-cloud-'+workspace : 'przed-po', 1);
     r.onupgradeneeded = () => {
       const d = r.result;
       d.createObjectStore('cars', { keyPath: 'id' });
@@ -125,7 +125,7 @@ async function tx(store, mode, fn) {
     const t = d.transaction(store, mode); let out;
     const r = fn(t.objectStore(store));
     if (r) r.onsuccess = () => { out = r.result; };
-    t.oncomplete = () => res(out);
+    t.oncomplete = () => { if (mode === 'readwrite') scheduleCloud(); res(out); };
     t.onerror = t.onabort = () => rej(t.error);
   });
 }
@@ -134,7 +134,16 @@ const get = (st, id) => tx(st, 'readonly', s => s.get(id));
 const del = (st, id) => tx(st, 'readwrite', s => s.delete(id));
 const all = st => tx(st, 'readonly', s => s.getAll());
 const partsOf = carId => tx('parts', 'readonly', s => s.index('carId').getAll(carId));
-async function touchCar(id) { const c = await get('cars', id); if (c) { c.updated = Date.now(); await put('cars', c); } }
+function savePart(row) {
+  return writeBoth((cars,parts,guard)=>{
+    cars.get(row.carId).onsuccess = guard(car=>{
+      check(car,'Brak auta');
+      row.updated = car.updated = Math.max(Date.now(),(Number(car.updated)||0)+1);
+      parts.put(row);
+      cars.put(car);
+    });
+  });
+}
 // Wszystkie żądania w tej funkcji muszą być zlecane synchronicznie lub z callbacków IDB.
 async function writeBoth(run) {
   const d = await db();
@@ -145,7 +154,7 @@ async function writeBoth(run) {
       try { fn(event.target.result); }
       catch (err) { reason = err; t.abort(); }
     };
-    t.oncomplete = () => resolve();
+    t.oncomplete = () => { if (!busyCloud) scheduleCloud(); resolve(); };
     t.onabort = () => reject(reason || t.error || new Error('Zapis przerwany'));
     try { run(t.objectStore('cars'), t.objectStore('parts'), guard); }
     catch (err) { reason = err; t.abort(); }
@@ -181,7 +190,7 @@ function editPart(id, change, field = 'mounted') {
       if (field) { mark(row,field); row.updated = Date.now(); }
       parts.put(row);
       if (field) cars.get(row.carId).onsuccess = guard(car => {
-        if (car) { car.updated = row.updated; cars.put(car); }
+        if (car) { car.updated = Math.max(row.updated,(Number(car.updated)||0)+1); cars.put(car); }
       });
     });
   });
@@ -629,6 +638,7 @@ function setBar(title, back, actions = '') {
 }
 
 const routes = [
+  [/^#\/login$/, viewLogin],
   [/^#\/?$/, viewHome],
   [/^#\/newcar$/, () => viewCarForm(null)],
   [/^#\/car\/([^/]+)$/, viewCar],
@@ -654,6 +664,7 @@ async function router() {
     if (m) {
       try { await fn(m[1]); }
       catch (e) { console.error(e); app.innerHTML = `<p class="empty">Coś poszło nie tak: ${esc(e.message)}</p>`; }
+      if (workspace && !busyCloud && safeScreen()) scheduleCloud();
       lastHash = h; requestAnimationFrame(() => window.scrollTo(0, y));
       return;
     }
@@ -666,7 +677,7 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; const b = $('#inst'); if (b) b.hidden = false; });
 
 async function viewHome() {
-  setBar('Mechanik 2.1', null);
+  setBar('Mechanik 3.0', null);
   const cars = (await all('cars')).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   let list = '', anyAfter = false;
   for (const c of cars) {
@@ -678,6 +689,7 @@ async function viewHome() {
   }
   app.innerHTML = `
     <div class="stack">
+      ${cloudBox()}
       <a class="btn primary big" href="#/newcar">${ic('plus')}Nowe auto</a>
       ${anyAfter ? `<button class="btn big" id="rec">${ic('scan')}Rozpoznaj część po zdjęciu</button>` : ''}
     </div>
@@ -686,21 +698,27 @@ async function viewHome() {
     ${cars.length ? `<div class="cars">${list}</div>` : '<p class="empty">Nie masz jeszcze żadnego auta.<br>Dodaj pierwsze przyciskiem powyżej.</p>'}
     <h2 class="sec">Kopia i udostępnianie</h2>
     <div class="stack">
+      ${workspace ? '<p class="hint">Auta dodane lub wczytane tutaj są wspólne. Synchronizacja działa na listach aut, części i montażu. Konflikty rozwiąż przyciskiem Synchronizuj. Wykonuj też kopie JSON.</p>' : `
       <button class="btn" id="profile">${ic('pen')}Mechanik · ${esc(mechanic())}</button>
-      <p class="hint">Ustaw imię. Jeden mechanik zakłada auto i wysyła plik drugiemu. Po pracy wczytaj jego plik, wybierz „Połącz zmiany” i odeślij wynik.</p>
+      <p class="hint">Ustaw imię. Jeden mechanik zakłada auto i wysyła plik drugiemu. Po pracy wczytaj jego plik, wybierz „Połącz zmiany” i odeślij wynik.</p>`}
       <button class="btn" id="imp">${ic('download')}Wczytaj plik (auto od kolegi lub kopię)</button>
       ${cars.length ? `<button class="btn" id="bak">${ic('save')}Zapisz kopię wszystkich aut</button>` : ''}
       <button class="btn primary" id="inst" ${installEvt ? '' : 'hidden'}>${ic('phone')}Zainstaluj na telefonie</button>
     </div>
     <p class="meta" id="store"></p>`;
-  $('#profile').onclick = pickMechanic;
-  $('#imp').onclick = importFile;
+  attachCloud();
+  if ($('#profile')) $('#profile').onclick = pickMechanic;
+  $('#imp').onclick = async () => {
+    if (busyCloud) return toast('Poczekaj na zakończenie synchronizacji');
+    importing = true;
+    try { await importFile(); } finally { importing = false; scheduleCloud(); }
+  };
   if ($('#rec')) $('#rec').onclick = () => recognize(null);
   if (cars.length) $('#bak').onclick = () => exportCars(cars, `mechanik-kopia-${today()}.json`);
   $('#inst').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('#inst') && ($('#inst').hidden = true); };
   if (navigator.storage && navigator.storage.estimate) {
     const e = await navigator.storage.estimate(), el = $('#store');
-    if (el) el.textContent = `Zajęte miejsce: ${(e.usage / 1048576).toFixed(1)} MB. Dane są tylko w tym telefonie – co jakiś czas zapisz kopię.`;
+    if (el) el.textContent = `Zajęte miejsce: ${(e.usage / 1048576).toFixed(1)} MB. ${workspace ? 'Kopia offline warsztatu na tym urządzeniu.' : 'Dane są tylko w tym telefonie – co jakiś czas zapisz kopię.'}`;
   }
 }
 
@@ -722,7 +740,7 @@ async function viewCarForm(id) {
     <label class="f"><span>Notatki (klient, zlecenie…)</span><textarea name="notes">${esc(car.notes)}</textarea></label>
     ${slotHtml('photo', 'Zdjęcie auta (opcjonalnie)', draft.photo)}
     <button class="btn primary big" type="submit">Zapisz auto</button>
-    ${id ? `<button class="btn danger big" type="button" id="delCar" style="margin-top:28px">${ic('trash')}Usuń auto i wszystkie jego części</button>` : ''}
+    ${id && !workspace ? `<button class="btn danger big" type="button" id="delCar" style="margin-top:28px">${ic('trash')}Usuń auto i wszystkie jego części</button>` : ''}
   </form>`;
   const f = $('#f'); bindSlots(f, draft);
   f.onsubmit = async e => {
@@ -736,7 +754,7 @@ async function viewCarForm(id) {
     markForm(car,previous,carFields);
     await put('cars', car); go(`#/car/${car.id}`, true);
   };
-  if (id) $('#delCar').onclick = async () => {
+  if (id && !workspace) $('#delCar').onclick = async () => {
     if (await confirmDel(`Auto „${carName(car)}” razem ze wszystkimi częściami i zdjęciami`)) { await deleteCar(id); toast('Auto usunięte'); go('#/', true); }
   };
 }
@@ -792,7 +810,8 @@ async function viewCar(id) {
     ...groups.map(g => ['g:' + g, `${g} (${counts.get(g)})`])];
   app.innerHTML = `
     <div class="stack">
-      <button class="btn primary big" id="qb">${ic('camera')}Zdjęcie PRZED demontażem</button>
+      ${workspace ? '<div class="meta" role="status" id="cloudState">'+esc(syncingText)+'</div>' : ''}
+      <button class="btn primary big" id="qb" >${ic('camera')}Zdjęcie PRZED demontażem</button>
       <div class="row"><a class="btn" href="#/car/${id}/newpart">${ic('plus')}Część z opisem</a><a class="btn" href="#/car/${id}/mount">${ic('tool')}Montaż ${mounted}/${parts.length}</a></div>
       ${parts.some(p => p.after) ? `<button class="btn big" id="rec">${ic('scan')}Rozpoznaj część po zdjęciu</button>` : ''}
     </div>
@@ -819,13 +838,13 @@ async function viewCar(id) {
 async function quickBefore(carId) {
   const ph = await getPhoto(true); if (!ph) return;
   const p = newPart(carId, nextStep(await partsOf(carId))); p.before = ph; mark(p,'before');
-  await put('parts', p); await touchCar(carId);
+  await savePart(p);
   toast(`Zapisano krok ${p.step}. Po wymontowaniu zrób zdjęcie PO.`, 3500); router();
 }
 async function quickAfter(partId) {
   const ph = await getPhoto(true); if (!ph) return;
   const p = await get('parts', partId); if (!p) return;
-  mark(p,'after'); p.after = ph; p.photoRevision = uid(); p.updated = Date.now(); await put('parts', p); await touchCar(p.carId);
+  mark(p,'after'); p.after = ph; p.photoRevision = uid(); p.updated = Date.now(); await savePart(p);
   toast(`Dodano zdjęcie PO do kroku ${p.step}`); router();
 }
 
@@ -879,7 +898,7 @@ async function viewPartForm(id, carId) {
     part.notes = (fd.get('notes') || '').trim();
     part.updated = Date.now();
     markForm(part,previous,partFields);
-    await put('parts', part); await touchCar(carId);
+    await savePart(part);
     toast('Zapisano'); go(`#/part/${part.id}`, true);
   };
 }
@@ -929,11 +948,11 @@ async function viewPart(id) {
   };
   $('#voice').onclick = async () => {
     const v = await recordVoice(); if (!v) return;
-    mark(p,'voices'); p.voices = [...(p.voices || []), v]; p.updated = Date.now(); await put('parts', p); await touchCar(p.carId); toast('Notatka głosowa zapisana'); router();
+    mark(p,'voices'); p.voices = [...(p.voices || []), v]; p.updated = Date.now(); await savePart(p); toast('Notatka głosowa zapisana'); router();
   };
   app.querySelectorAll('[data-delvoice]').forEach(b => b.onclick = async () => {
     if (!await confirmDel('Ta notatka głosowa')) return;
-    mark(p,'voices'); p.voices.splice(+b.dataset.delvoice, 1); await put('parts', p); await touchCar(p.carId); router();
+    mark(p,'voices'); p.voices.splice(+b.dataset.delvoice, 1); await savePart(p); router();
   });
   if (p.before) {
     $('#ghost').onclick = async () => {
@@ -947,14 +966,14 @@ async function viewPart(id) {
     cv.onclick = () => showFull(cv.toDataURL('image/jpeg', 0.9));
     $('#ann').onclick = async () => {
       const s = await annotate(p.before, p.shapes);
-      if (s) { mark(p,'before'); p.shapes = s; p.updated = Date.now(); await put('parts', p); await touchCar(p.carId); toast('Zaznaczenia zapisane'); router(); }
+      if (s) { mark(p,'before'); p.shapes = s; p.updated = Date.now(); await savePart(p); toast('Zaznaczenia zapisane'); router(); }
     };
   }
   app.querySelectorAll('[data-full]').forEach(b => b.onclick = () => showFull(blobUrl(p[b.dataset.full])));
   app.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => {
     const ph = await getPhoto(true); if (!ph) return;
     if (b.dataset.add === 'after') p.photoRevision = uid();
-    mark(p,b.dataset.add); p[b.dataset.add] = ph; p.updated = Date.now(); await put('parts', p); await touchCar(p.carId); router();
+    mark(p,b.dataset.add); p[b.dataset.add] = ph; p.updated = Date.now(); await savePart(p); router();
   });
   app.querySelectorAll('[data-nav]').forEach(b => b.onclick = () => go(`#/part/${b.dataset.nav}`, true));
   $('#mnt').onclick = async () => { await editPart(id, row => { row.mounted = !row.mounted; }); router(); };
@@ -970,6 +989,7 @@ async function viewMount(carId) {
   let done = parts.filter(p => p.mounted).length, n = parts.length;
   setBar('Montaż: ' + carName(car), `#/car/${carId}`);
   app.innerHTML = `
+    ${workspace ? '<div class="meta" role="status" id="cloudState">'+esc(syncingText)+'</div>' : ''}
     <div class="card"><b id="total">Zamontowano ${done} z ${n}</b>
       <div class="progress"><i style="width:${n ? done / n * 100 : 0}%"></i></div>
       <div class="meta">Montuj od góry listy – to odwrotna kolejność demontażu. Kliknij część, żeby zobaczyć zdjęcie PRZED.</div></div>
@@ -1054,7 +1074,7 @@ function check(valid, message = 'Nieprawidłowa zawartość kopii') {
 const carFields = {make:'Marka',model:'Model',plate:'Rejestracja',vin:'VIN',year:'Rok',notes:'Notatki',photo:'Zdjęcie auta'};
 const partFields = {condition:'Status techniczny',step:'Krok',name:'Nazwa',group:'Grupa',notes:'Notatki',mounted:'Montaż',before:'PRZED i zaznaczenia',after:'Ujęcia PO',fasteners:'Śruby',voices:'Nagrania'};
 const fieldsOf = k => k === 'before' ? ['before','shapes'] : k === 'after' ? VIEWS : [k];
-const mechanic = () => localStorage.getItem('mechanik-name') || 'Mechanik';
+const mechanic = () => account?.name || localStorage.getItem('mechanik-name') || 'Mechanik';
 function mark(row, ...keys) {
   if (!keys.length) return row;
   row.historyByField ||= {};
@@ -1156,6 +1176,7 @@ async function mergeFields(local, incoming, labels, stats) {
     let take = newThere && !newHere;
     let resolved = false;
     if (!take && !await sameField(local,incoming,key)) {
+      check(stats.mode !== 'auto','Konflikt zmian. Na ekranie głównym wybierz Synchronizuj.');
       resolved = true; stats.conflicts++;
       const choice = await ask((local.name || carName(local)) + ' · ' + label,
         'Tutaj (' + (left?.by || mechanic()) + '): ' + fieldText(local,key) +
@@ -1178,8 +1199,8 @@ async function mergeFields(local, incoming, labels, stats) {
   }
   return result;
 }
-async function mergeEntry(local, entry, sender) {
-  const stats = {sender, added:0, fields:0, conflicts:0, renumber:0, deleted:0};
+async function mergeEntry(local, entry, sender, mode) {
+  const stats = {sender, mode, added:0, fields:0, conflicts:0, renumber:0, deleted:0};
   const merged = await mergeFields(local,entry.car,carFields,stats);
   if (!merged) return null;
   const existing = await partsOf(local.id);
@@ -1188,6 +1209,7 @@ async function mergeEntry(local, entry, sender) {
   for (const id of entry.car.removed || []) {
     const p = rows.get(id);
     if (p) {
+      check(mode !== 'auto','Potwierdź usunięcie. Na ekranie głównym wybierz Synchronizuj.');
       const decision = await ask('Usunięto na drugim telefonie',p.name,
         [{label:'Zachowaj część',value:'keep'},{label:'Usuń również tutaj',value:'delete',cls:'danger'},cancelSync]);
       if (!decision || decision === 'cancel') return null;
@@ -1198,6 +1220,7 @@ async function mergeEntry(local, entry, sender) {
   }
   for (const p of entry.parts) {
     if (removed.has(p.id)) {
+      check(mode !== 'auto','Potwierdź usunięcie. Na ekranie głównym wybierz Synchronizuj.');
       const decision = await ask('Część usunięta tutaj',p.name,
         [{label:'Pomiń',value:'skip'},{label:'Przywróć z pliku',value:'restore'},cancelSync]);
       if (!decision || decision === 'cancel') return null;
@@ -1220,6 +1243,10 @@ async function mergeEntry(local, entry, sender) {
       row.step = next++; mark(row,'step'); stats.renumber++;
     }
     used.add(row.step);
+  }
+  if (mode === 'auto') {
+    check(!stats.renumber,'Powtórzone kroki. Na ekranie głównym wybierz Synchronizuj.');
+    return {car:merged,parts};
   }
   const ok = await ask('Połącz zmiany · ' + carName(merged),
     'Plik od: ' + sender + '\nNowe części: ' + stats.added + '\nPola z pliku: ' + stats.fields +
@@ -1287,6 +1314,7 @@ async function exportCars(cars, fname) {
   const chunks = [`{"app":"przed-po","version":1,"sender":${JSON.stringify(mechanic())},"exported":"${new Date().toISOString()}","cars":[`];
   for (const [i, car] of cars.entries()) {
     const c = { ...car, photo: car.photo ? await blobToDataURL(car.photo) : null };
+    delete c._cloud;
     chunks.push(new Blob([i ? ',' : '', '{"car":', JSON.stringify(c), ',"parts":[']));
     const rows = await partsOf(car.id);
     for (const [j, p] of rows.entries()) {
@@ -1322,13 +1350,14 @@ async function importFile() {
     validateBackup(data);
     for (const entry of data.cars) {
       let car = entry.car;
+      delete car._cloud;
       let replace = false;
       const local = await get('cars', car.id);
       let merge = false;
       if (local) {
         const ch = await ask('To auto już jest w telefonie', `„${carName(car)}” jest już zapisane. Co zrobić z wersją z pliku?`, [
           { label: 'Połącz zmiany obu mechaników', value: 'merge', cls: 'primary' },
-          { label: 'Zastąp moją wersję wersją z pliku', value: 'replace', cls: 'danger' },
+          ...(workspace ? [] : [{ label: 'Zastąp moją wersję wersją z pliku', value: 'replace', cls: 'danger' }]),
           { label: 'Dodaj jako osobne auto (kopia)', value: 'copy' },
           { label: 'Pomiń', value: 'skip' }]);
         if (!ch || ch === 'skip') continue;
@@ -1351,6 +1380,7 @@ async function importFile() {
         if (!result) continue;
         car = result.car; rows = result.parts;
       }
+      if (workspace && replace && local._cloud) car._cloud = local._cloud;
       car.updated = Date.now();
       await replaceCar(car.id, car, rows, replace, local);
       n++;
@@ -1365,7 +1395,289 @@ async function importFile() {
   router();
 }
 
+// Warsztat online. Tylko publiczny identyfikator klienta. Dostęp sprawdza Supabase RLS.
+const SERVER = 'https://xupbpiklbhzmynyaepoe.supabase.co';
+const PUBLIC_KEY = 'sb_publishable_12dCIRW5L1gQZ3Rlg6OEoQ_1XGwdpD6';
+const SESSION = 'mechanik-cloud-v1';
+function readLogin() {
+  try { return JSON.parse(localStorage.getItem(SESSION)); } catch { return null; }
+}
+const account = readLogin();
+const workspace = account?.id;
+const statusKey = 'mechanik-status-' + workspace;
+let busyCloud = false, syncingText = '', pendingTimer, importing = false;
+function showCloud(text) {
+  syncingText = text;
+  const target = $('#cloudState');
+  if (target) target.textContent = text;
+  const button = $('#syncNow');
+  if (button) button.disabled = busyCloud;
+}
+function cloudBox() {
+  if (!workspace) return `<a class="btn" href="#/login">☁ Zaloguj do warsztatu</a>
+    <p class="meta">Tryb lokalny · dane na tym urządzeniu</p>`;
+  return `<section class="card">
+    <b>☁ Warsztat · ${esc(account.name)}</b>
+    <p class="meta" role="status" id="cloudState">${esc(syncingText || 'Sprawdzam połączenie…')}</p>
+    <div class="row"><button id="syncNow" class="btn" ${busyCloud ? 'disabled' : ''}>Synchronizuj</button>
+    <button id="logout" class="btn ghost">Wyloguj</button></div></section>`;
+}
+function attachCloud() {
+  if (!workspace) return;
+  $('#syncNow').onclick = () => syncWorkshop(true);
+  $('#logout').onclick = async () => {
+    if (busyCloud) return toast('Poczekaj na zakończenie synchronizacji');
+    if (!await ask('Wylogować?', 'Kopia offline zostanie na urządzeniu. Niewysłane zmiany trafią do warsztatu po następnym logowaniu na to samo konto.', [{label:'Wyloguj',value:true},{label:'Anuluj',value:false}])) return;
+    const saved = readLogin();
+    localStorage.removeItem(SESSION);
+    if (saved && navigator.onLine) await requestCloud('/auth/v1/logout?scope=local',{method:'POST'},saved.access).catch(()=>{});
+    restartWorkspace();
+  };
+}
+function restartWorkspace() {
+  history.replaceState(null,'','#/');
+  location.reload();
+}
+async function requestCloud(path, opts = {}, token) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(()=>ctrl.abort(),45000);
+  try {
+    return await fetch(SERVER + path,{...opts, signal:ctrl.signal, cache:'no-store',redirect:'error',
+      headers:{apikey:PUBLIC_KEY,...(token ? {Authorization:'Bearer '+token}:{}),...opts.headers}});
+  } finally { clearTimeout(timer); }
+}
+async function loginRequest(grant,body) {
+  const r = await requestCloud('/auth/v1/token?grant_type='+grant,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  check(r.ok,grant === 'password' ? 'Nie udało się zalogować. Sprawdź adres i hasło.' : 'Sesja wygasła. Zaloguj się ponownie.');
+  const result = await r.json();
+  return {id:result.user.id,access:result.access_token,refresh:result.refresh_token,
+    expires:Date.now()+result.expires_in*1000};
+}
+async function membership(token) {
+  const r = await requestCloud('/rest/v1/mechanik_members?select=user_id,display_name',{},token.access);
+  check(r.ok,'Nie udało się sprawdzić dostępu do warsztatu.');
+  const member = (await r.json()).find(x=>x.user_id===token.id);
+  check(member,'Brak dostępu do warsztatu. Skontaktuj się z administratorem.');
+  return member.display_name;
+}
+async function viewLogin() {
+  if (workspace) return go('#/',true);
+  setBar('Warsztat', '#/');
+  app.innerHTML = `<form id="cloudLogin" class="stack">
+    <h2>Logowanie mechanika</h2>
+    <p class="meta">Konto przydziela administrator. Dane warsztatu są osobne od lokalnych aut. Loguj się tylko na zaufanym telefonie. Sesja i kopia offline zostaną na urządzeniu.</p>
+    <label class="f"><span>E-mail</span><input type="email" name="email" autocomplete="username" required></label>
+    <label class="f"><span>Hasło</span><input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="btn primary big" type="submit">Zaloguj</button>
+    <p role="alert" id="loginError"></p><a class="btn" href="#/">Pracuj lokalnie</a>
+  </form>`;
+  const form = $('#cloudLogin');
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const button = $('button',form);
+    button.disabled = true;
+    const message = $('#loginError');
+    message.textContent = 'Sprawdzam dostęp…';
+    try {
+      const session = await loginRequest('password',{email:form.elements.email.value.trim(),password:form.elements.password.value});
+      session.name = await membership(session);
+      if (!form.isConnected) return;
+      localStorage.setItem(SESSION,JSON.stringify(session));
+      restartWorkspace();
+    } catch (err) {
+      message.textContent = err.message;
+      button.disabled = false;
+    }
+  };
+}
+async function tokenForWorkshop() {
+  let session = readLogin();
+  check(workspace && session?.id === workspace,'Zaloguj się ponownie.');
+  if (session.expires <= Date.now()+90000) {
+    const next = await loginRequest('refresh_token',{refresh_token:session.refresh});
+    check(next.id === workspace && readLogin()?.refresh === session.refresh,'Sesja zmieniona. Odśwież stronę.');
+    session = {...next,name:session.name};
+    localStorage.setItem(SESSION,JSON.stringify(session));
+  }
+  return session;
+}
+async function api(path,opts) {
+  const r = await requestCloud(path,opts,(await tokenForWorkshop()).access);
+  if (r.status === 401 || r.status === 403) throw Error('Sprawdź dostęp i zaloguj się ponownie.');
+  return r;
+}
+const carsAPI = '/rest/v1/mechanik_cars';
+const objectAPI = '/storage/v1/object/';
+// Pliki w Storage są niezmienne. Ich nazwy to skróty SHA-256 treści.
+async function digest(blob) {
+  const data = await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+  return Array.from(new Uint8Array(data),v=>v.toString(16).padStart(2,'0')).join('');
+}
+async function mapFiles(entry, convert) {
+  const car = {...entry.car}, parts = [];
+  delete car._cloud;
+  car.photo = car.photo ? await convert(car.photo,false) : null;
+  for (const p of entry.parts) {
+    const q = {...p,voices:[]};
+    delete q.emb; delete q.embSig;
+    for (const k of PHOTO_KEYS) q[k] = p[k] ? await convert(p[k],false) : null;
+    for (const v of p.voices || []) q.voices.push({...v,blob:await convert(v.blob,true)});
+    parts.push(q);
+  }
+  return {car,parts};
+}
+async function packCloud(entry,known) {
+  const hashes = new Set();
+  const doc = await mapFiles(entry,async blob=>{
+    const hash = await digest(blob);
+    if (!known.has(hash) && !hashes.has(hash)) {
+      showCloud('Wysyłam zdjęcia i nagrania · '+(hashes.size+1));
+      const r = await api(objectAPI+'mechanik/'+hash,{method:'POST',body:blob,headers:{'Content-Type':blob.type}});
+      if (!r.ok) {
+        const error = await r.json().catch(()=>({}));
+        check(error.error === 'Duplicate' || error.code === 'KeyAlreadyExists' || error.error === 'Asset Already Exists' || error.message === 'The resource already exists',
+          'Nie udało się wysłać pliku. Sprawdź miejsce i połączenie.');
+      }
+    }
+    hashes.add(hash);
+    return {hash,type:blob.type};
+  });
+  return {doc,hashes:[...hashes]};
+}
+async function unpackCloud(doc,local) {
+  validateBackup({app:'przed-po',version:1,cars:[doc]});
+  const cache = new Map(), hashes = new Set();
+  if (local) await mapFiles(local,async blob=>{cache.set(await digest(blob),blob);});
+  const entry = await mapFiles(doc,async (ref,audio)=>{
+    check(/^[0-9a-f]{64}$/.test(ref.hash) && (audio ? /^audio\// : /^image\/(jpeg|png|webp)$/).test(ref.type),'Niepoprawne dane multimediów');
+    hashes.add(ref.hash);
+    if (!cache.has(ref.hash)) {
+      showCloud('Pobieram zdjęcia i nagrania · '+hashes.size);
+      const r = await api(objectAPI+'authenticated/mechanik/'+ref.hash);
+      check(r.ok,'Nie udało się pobrać pliku z warsztatu.');
+      const blob = new Blob([await r.arrayBuffer()],{type:ref.type});
+      check(await digest(blob)===ref.hash,'Niepełny plik. Ponów pobieranie.');
+      cache.set(ref.hash,blob);
+    }
+    return cache.get(ref.hash);
+  });
+  return {entry,hashes:[...hashes]};
+}
+function safeScreen() {
+  return !importing && !document.hidden && !ovStack.length &&
+    /^(#\/?|#\/car\/[\w-]+(?:\/mount)?)?$/.test(location.hash);
+}
+function scheduleCloud() {
+  if (!workspace) return;
+  clearTimeout(pendingTimer);
+  showCloud('Sprawdzam zmiany…');
+  pendingTimer = setTimeout(()=>syncWorkshop(false),1800);
+}
+function pendingCar(car) { return !car._cloud || car._cloud.stamp !== car.updated; }
+async function saveReceipt(car,receipt) {
+  await writeBoth((cars,parts,guard)=>{
+    cars.get(car.id).onsuccess = guard(now=>{
+      if (!now || now._cloud?.rev !== car._cloud?.rev) return;
+      now._cloud = receipt;
+      cars.put(now);
+    });
+  });
+}
+async function pushCloud(local,rev,known) {
+  const packed = await packCloud(local,new Set(known));
+  const next = crypto.randomUUID();
+  const url = carsAPI+(rev ? '?id=eq.'+encodeURIComponent(local.car.id)+'&rev=eq.'+encodeURIComponent(rev) : '');
+  const r = await api(url,{method:rev?'PATCH':'POST',
+    headers:{'Content-Type':'application/json',Prefer:'return=representation'},
+    body:JSON.stringify({id:local.car.id,rev:next,doc:packed.doc})});
+  check(r.ok && (await r.json()).length===1,'Zmieniono wersję w warsztacie lub nie udało się zapisać. Ponów synchronizację.');
+  return {stamp:local.car.updated,rev:next,hashes:packed.hashes};
+}
+async function syncOne(id,remoteRev,manual) {
+  check(/^[\w-]{1,128}$/.test(id),'Nieprawidłowy identyfikator auta');
+  const car = await get('cars',id);
+  const base = car?._cloud;
+  if (car && !remoteRev && base) throw Error('Wspólne auto jest niedostępne. Sprawdź dostęp.');
+  if (car && base?.rev === remoteRev && !pendingCar(car)) return false;
+  const local = car && {car,parts:await partsOf(id)};
+  if (!remoteRev || remoteRev===base?.rev) {
+    if (!local) return false;
+    const receipt = await pushCloud(local,remoteRev,base?.hashes || []);
+    await saveReceipt(car,receipt);
+    return false;
+  }
+  const r = await api(carsAPI+'?select=rev,doc&id=eq.'+encodeURIComponent(id));
+  check(r.ok,'Nie udało się pobrać auta.');
+  const [remote] = await r.json();
+  check(remote?.doc?.car?.id === id,'Ponów synchronizację auta.');
+  let {entry,hashes} = await unpackCloud(remote.doc,local);
+  if (!safeScreen()) throw Error('Dokończ edycję i wróć do listy aut.');
+  let receipt = {rev:remote.rev,stamp:entry.car.updated,hashes};
+  if (local && pendingCar(car)) {
+
+    entry = await mergeEntry(car,entry,'Warsztat',manual?'manual':'auto');
+    check(entry,'Scalanie anulowane. Dane pozostały na telefonie.');
+    check(safeScreen(),'Dokończ edycję.');
+    entry.car.updated = Date.now();
+    receipt = await pushCloud(entry,remote.rev,hashes);
+  }
+  check(safeScreen(),'Wróć do listy aut, aby odebrać zmiany.');
+  entry.car._cloud = receipt;
+  await replaceCar(id,entry.car,entry.parts,!!car,car);
+  return true;
+}
+async function cycleCloud(manual) {
+  const session = await tokenForWorkshop();
+  await membership(session);
+  const r = await api(carsAPI+'?select=id,rev');
+  check(r.ok,'Brak połączenia z warsztatem');
+  const remote = new Map((await r.json()).map(x=>[x.id,x.rev]));
+  const cars = await all('cars');
+  const ids = new Set([...cars.map(c=>c.id),...remote.keys()]);
+  let refresh = false, fault;
+  for (const id of ids) {
+    if (!safeScreen()) { fault = 'Wróć do listy aut, aby dokończyć synchronizację.'; break; }
+    try { if (await syncOne(id,remote.get(id),manual)) refresh = true; }
+    catch (err) {
+      fault = err.message;
+      if (!navigator.onLine || manual || err.name==='AbortError') break;
+    }
+  }
+  if (refresh && safeScreen()) await router();
+  if (fault) throw Error(fault);
+  const pending = (await all('cars')).filter(pendingCar).length;
+  if (pending) return showCloud('Oczekujące auta: '+pending);
+  const time = new Date().toLocaleString('pl-PL');
+  localStorage.setItem(statusKey,time);
+  showCloud('Zsynchronizowano · '+time);
+}
+async function syncWorkshop(manual=false) {
+  if (!workspace || busyCloud || !safeScreen()) return;
+  if (!navigator.onLine) return showCloud('Offline · zmiany czekają na internet. Ostatni zapis: '+(localStorage.getItem(statusKey)||'—'));
+  busyCloud = true;
+  showCloud('Synchronizuję…');
+  try {
+    if (navigator.locks) await navigator.locks.request('mechanik-sync',()=>cycleCloud(manual));
+    else await cycleCloud(manual);
+  } catch (err) { showCloud('Synchronizacja niepełna · '+err.message); }
+  finally { busyCloud = false; showCloud(syncingText); }
+}
+function startCloud() {
+  window.addEventListener('storage',e=>{
+    if (e.key===SESSION && readLogin()?.id!==workspace) restartWorkspace();
+  });
+  if (!workspace) return;
+  window.addEventListener('online',scheduleCloud);
+  window.addEventListener('offline',()=>showCloud('Offline · zapisuję na telefonie'));
+  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) scheduleCloud(); });
+  setInterval(()=>syncWorkshop(false),30000);
+  scheduleCloud();
+}
+
+
 // ================= Start =================
+startCloud();
 window.addEventListener('hashchange', router);
 router();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
