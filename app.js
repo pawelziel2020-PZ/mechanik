@@ -638,6 +638,7 @@ function setBar(title, back, actions = '') {
 }
 
 const routes = [
+  [/^#\/admin$/, viewAdmin],
   [/^#\/login$/, viewLogin],
   [/^#\/?$/, viewHome],
   [/^#\/newcar$/, () => viewCarForm(null)],
@@ -677,7 +678,7 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; const b = $('#inst'); if (b) b.hidden = false; });
 
 async function viewHome() {
-  setBar('Mechanik 3.1', null);
+  setBar('Mechanik 3.2', null);
   const cars = (await all('cars')).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   let list = '', anyAfter = false;
   for (const c of cars) {
@@ -1309,14 +1310,16 @@ async function dataURLToBlob(d, audio = false) {
   return blob;
 }
 
-async function exportCars(cars, fname) {
+async function exportCars(cars, fname, sources=null) {
   toast('Przygotowuję plik…');
   const chunks = [`{"app":"przed-po","version":1,"sender":${JSON.stringify(mechanic())},"exported":"${new Date().toISOString()}","cars":[`];
-  for (const [i, car] of cars.entries()) {
+  for (const [i, item] of cars.entries()) {
+    const cloud = sources ? (await unpackCloud(sources[i].doc,null)).entry : null;
+    const car = cloud?.car || item;
     const c = { ...car, photo: car.photo ? await blobToDataURL(car.photo) : null };
     delete c._cloud;
     chunks.push(new Blob([i ? ',' : '', '{"car":', JSON.stringify(c), ',"parts":[']));
-    const rows = await partsOf(car.id);
+    const rows = cloud?.parts || await partsOf(car.id);
     for (const [j, p] of rows.entries()) {
       if (j % 10 === 0) toast(`Eksport auta ${i+1}/${cars.length}, część ${j+1}/${rows.length}`);
       const q = { ...p, voices: [] };
@@ -1420,6 +1423,7 @@ function cloudBox() {
     <b>☁ Warsztat · ${esc(account.name)}</b>
     <p class="meta" role="status" id="cloudState">${esc(syncingText || 'Sprawdzam połączenie…')}</p>
     <div class="row"><button id="syncNow" class="btn" ${busyCloud ? 'disabled' : ''}>Synchronizuj</button>
+    ${account.admin ? '<a href="#/admin" class="btn primary">Panel administratora</a>':''}
     <button id="logout" class="btn ghost">Wyloguj</button></div></section>`;
 }
 function attachCloud() {
@@ -1455,11 +1459,11 @@ async function loginRequest(grant,body) {
     expires:Date.now()+result.expires_in*1000};
 }
 async function membership(token) {
-  const r = await requestCloud('/rest/v1/mechanik_members?select=user_id,display_name',{},token.access);
+  const r = await requestCloud('/rest/v1/mechanik_members?select=user_id,display_name,is_admin',{},token.access);
   check(r.ok,'Nie udało się sprawdzić dostępu do warsztatu.');
   const member = (await r.json()).find(x=>x.user_id===token.id);
   check(member,'Brak dostępu do warsztatu. Skontaktuj się z administratorem.');
-  return member.display_name;
+  return member;
 }
 const PROFILE_KEY = 'mechanik-profiles-v1';
 function readProfiles(raw) {
@@ -1538,7 +1542,9 @@ async function viewLogin() {
       const login = email.value.trim();
       const session = await loginRequest('password',{email:login,password:form.elements.password.value});
       if (login !== email.value.trim()) return;
-      session.name = await membership(session);
+      const member = await membership(session);
+      session.name = member.display_name;
+      session.admin = member.is_admin === true;
       if (!form.isConnected || login !== email.value.trim()) return;
       localStorage.setItem(SESSION,JSON.stringify(session));
       restartWorkspace();
@@ -1554,7 +1560,7 @@ async function tokenForWorkshop() {
   if (session.expires <= Date.now()+90000) {
     const next = await loginRequest('refresh_token',{refresh_token:session.refresh});
     check(next.id === workspace && readLogin()?.refresh === session.refresh,'Sesja zmieniona. Odśwież stronę.');
-    session = {...next,name:session.name};
+    session = {...next,name:session.name,admin:session.admin};
     localStorage.setItem(SESSION,JSON.stringify(session));
   }
   return session;
@@ -1664,10 +1670,10 @@ async function syncOne(id,remoteRev,manual) {
     await saveReceipt(car,receipt);
     return false;
   }
-  const r = await api(carsAPI+'?select=rev,doc&id=eq.'+encodeURIComponent(id));
+  const r = await api(carsAPI+'?select=rev,doc,archived,removed&id=eq.'+encodeURIComponent(id));
   check(r.ok,'Nie udało się pobrać auta.');
   const [remote] = await r.json();
-  check(remote?.doc?.car?.id === id,'Ponów synchronizację auta.');
+  check(remote?.doc?.car?.id === id && !remote.archived && !remote.removed,'Ponów synchronizację auta.');
   let {entry,hashes} = await unpackCloud(remote.doc,local);
   if (!safeScreen()) throw Error('Dokończ edycję i wróć do listy aut.');
   let receipt = {rev:remote.rev,stamp:entry.car.updated,hashes};
@@ -1686,16 +1692,29 @@ async function syncOne(id,remoteRev,manual) {
 }
 async function cycleCloud(manual) {
   const session = await tokenForWorkshop();
-  await membership(session);
-  const r = await api(carsAPI+'?select=id,rev');
-  check(r.ok,'Brak połączenia z warsztatem');
-  const remote = new Map((await r.json()).map(x=>[x.id,x.rev]));
+  const member = await membership(session);
+  const changed = !!account.admin !== !!member.is_admin || account.name !== member.display_name;
+  if (changed) {
+    Object.assign(account,{name:member.display_name,admin:!!member.is_admin});
+    const login=readLogin();
+    if(login?.id===workspace) localStorage.setItem(SESSION,JSON.stringify({...login,name:account.name,admin:account.admin}));
+  }
+  const remote = new Map((await cloudInventory()).map(x=>[x.id,x]));
   const cars = await all('cars');
   const ids = new Set([...cars.map(c=>c.id),...remote.keys()]);
-  let refresh = false, fault;
+  let refresh = changed, fault;
   for (const id of ids) {
     if (!safeScreen()) { fault = 'Wróć do listy aut, aby dokończyć synchronizację.'; break; }
-    try { if (await syncOne(id,remote.get(id),manual)) refresh = true; }
+    try {
+      const row = remote.get(id);
+      if (row?.archived || row?.removed) {
+        const car = await get('cars',id);
+        if (!car) continue;
+        check(!pendingCar(car),carName(car)+' ma niewysłane zmiany. Zapisz kopię JSON i skontaktuj się z administratorem.');
+        await replaceCar(id,null,[],true,car);
+        refresh = true;
+      } else if (await syncOne(id,row?.rev,manual)) refresh = true;
+    }
     catch (err) {
       fault = err.message;
       if (!navigator.onLine || manual || err.name==='AbortError') break;
@@ -1705,6 +1724,8 @@ async function cycleCloud(manual) {
   if (fault) throw Error(fault);
   const pending = (await all('cars')).filter(pendingCar).length;
   if (pending) return showCloud('Oczekujące auta: '+pending);
+  const hb=await api('/rest/v1/rpc/mechanik_heartbeat',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  check(hb.ok,'Nie udało się potwierdzić synchronizacji.');
   const time = new Date().toLocaleString('pl-PL');
   localStorage.setItem(statusKey,time);
   showCloud('Zsynchronizowano · '+time);
@@ -1730,6 +1751,108 @@ function startCloud() {
   document.addEventListener('visibilitychange',()=>{ if (!document.hidden) scheduleCloud(); });
   setInterval(()=>syncWorkshop(false),30000);
   scheduleCloud();
+}
+
+
+// Panel odczytuje aktualne dane z serwera. Dostęp sprawdza każdorazowo funkcja PostgreSQL.
+async function adminCommand(operation='panel',target=null,expected=null) {
+  const r = await api('/rest/v1/rpc/mechanik_admin',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({operation,target,expected})});
+  check(r.ok,'Nie udało się wykonać operacji. Odśwież panel i sprawdź wersję auta.');
+  return r.json();
+}
+async function cloudInventory() {
+  const records = [];
+  for (let offset=0;;offset+=500) {
+    const r = await api(carsAPI+'?select=id,rev,archived,removed&order=id&limit=500&offset='+offset);
+    check(r.ok,'Nie udało się pobrać listy aut.');
+    const page = await r.json();
+    records.push(...page);
+    if (page.length<500) return records;
+  }
+}
+async function adminCars() {
+  const list=[];
+  for(let offset=0;;offset+=100) {
+    const r=await api(carsAPI+'?select=id,rev,archived,doc&removed=eq.false&order=id&limit=100&offset='+offset);
+    check(r.ok,'Brak listy napraw.');
+    const page=await r.json();
+    for(const row of page){
+      validateBackup({app:'przed-po',version:1,cars:[row.doc]});
+      check(row.id===row.doc.car.id,'Błędny identyfikator naprawy');
+      list.push(row);
+    }
+    if(page.length<100) return list;
+  }
+}
+const adminTime = value => value ? new Date(value).toLocaleString('pl-PL') : 'brak';
+async function viewAdmin(){
+  if(!workspace || !account.admin) return go('#/',true);
+  setBar('Administrator','#/');
+  app.innerHTML='<p class="meta">Pobieram dane warsztatu…</p>';
+  const data=await adminCommand();
+  const cars=await adminCars();
+  if(location.hash!=='#/admin') return;
+  const team=data.team || [];
+  const card=(row,i)=>`<section class="card">
+    <b>${esc(carName(row.doc.car))}</b>
+    <div class="meta">${esc(row.doc.car.plate)} · Części: ${row.doc.parts.length} · Zamontowane: ${row.doc.parts.filter(p=>p.mounted).length}</div>
+    <details><summary style="padding:12px 0">Lista części</summary>
+      ${row.doc.parts.slice().sort((a,b)=>a.step-b.step).map(p=>`<p><b>${p.step}. ${esc(p.name)}</b><br>${conditionLabel(p)} ${p.mounted?'· Zamontowana':''}<br><span class="meta">${esc(p.notes)}</span></p>`).join('') || 'Brak części'}
+    </details>
+    <div class="row"><button class="btn" data-op="backup" data-i="${i}">Kopia JSON</button>
+    ${row.archived ? `<button class="btn" data-op="restore" data-i="${i}">Przywróć</button><button class="btn danger" data-op="delete" data-i="${i}">Usuń z chmury</button>` :
+    `<button class="btn" data-op="archive" data-i="${i}">Archiwizuj</button>`}</div></section>`;
+  const group=flag=>cars.map((c,i)=>c.archived===flag?card(c,i):'').join('') || '<p class="meta">Brak aut</p>';
+  const used=(Number(data.bytes)/1e6).toFixed(1);
+  app.innerHTML=`<div id="adminPanel" style="overflow-wrap:anywhere">
+    <section class="card"><b>Magazyn warsztatu</b>
+      <p>Pliki: ${data.files} · ${used} MB</p>
+      <div class="progress"><i style="width:${Math.min(100,used/10)}%"></i></div>
+      <p class="meta">Orientacyjnie względem 1 GB · Baza projektu: ${(data.db/1e6).toFixed(1)} MB</p>
+      <div class="row"><button class="btn" data-op="reload">Odśwież</button>
+      ${cars.length?'<button class="btn primary" data-op="all">Kopia z archiwum</button>':''}</div>
+    </section>
+    <h2 class="sec">Zespół</h2>
+    ${team.map((u,i)=>`<section class="card"><b>${esc(u.display_name)}</b> · ${u.is_admin?'Administrator':u.active?'Aktywny':'Zablokowany'}
+    <p class="meta">Ostatnia synchronizacja · ${adminTime(u.last_sync)}</p>
+    ${u.is_admin?'':`<button class="btn" data-i="${i}" data-op="${u.active?'block':'enable'}">${u.active?'Zablokuj dostęp':'Odblokuj dostęp'}</button>`}</section>`).join('')}
+    <h2 class="sec">Aktywne naprawy</h2>${group(false)}
+    <h2 class="sec">Archiwum</h2>${group(true)}
+    <h2 class="sec">Ostatnie operacje w chmurze</h2>
+    ${(data.activity||[]).map(x=>`<p><b>${esc(x.who)}</b> · ${esc(x.action)} · ${esc(x.car)}<br><span class="meta">${adminTime(x.at)}</span></p>`).join('') || 'Brak wpisów'}
+    </div>`;
+  const panel=$('#adminPanel');
+  panel.onclick=async e=>{
+    const button=e.target.closest('[data-op]');
+    if(!button || panel.dataset.busy) return;
+    const op=button.dataset.op, i=Number(button.dataset.i);
+    const row=cars[i],user=team[i];
+    panel.dataset.busy='1'; button.disabled=true;
+    try {
+      if(op==='all'||op==='backup'){
+        const items=op==='all'?cars:[row];
+        await exportCars(items.map(c=>c.doc.car),'warsztat-'+today()+'.json',items);
+        return;
+      }
+      if(op==='block'||op==='enable'){
+        const text=op==='block'?'Zablokować dostęp do serwera? Pobrane dane offline pozostaną na urządzeniu.':'Przywrócić dostęp do wszystkich napraw?';
+        if(!await ask(user.display_name,text,[{label:'Potwierdź',value:true},{label:'Anuluj',value:false}])) return;
+        await adminCommand(op,user.user_id);
+      }else if(op!=='reload'){
+        const local=await get('cars',row.id);
+        check(!local || !pendingCar(local),'Najpierw zsynchronizuj lokalne zmiany.');
+        const label={archive:'Archiwizuj',restore:'Przywróć',delete:'Usuń z chmury'}[op];
+        const description=op==='delete'?'Usuniesz z bazy auto i opisy części. Tej operacji nie można cofnąć. Pliki pozostaną w magazynie. Zachowaj wcześniej kopię JSON.':
+          op==='archive'?'Auto zniknie z listy aktywnych po synchronizacji. Upewnij się, że obaj mechanicy wysłali zmiany.':'Auto wróci na listę aktywnych po synchronizacji.';
+        if(!await ask(carName(row.doc.car),description,[{label,value:true,cls:op==='delete'?'danger':'primary'},{label:'Anuluj',value:false}]))return;
+        if(op==='delete' && prompt('Wpisz USUŃ, aby potwierdzić trwałe usunięcie dokumentacji.')!=='USUŃ')return;
+        await adminCommand(op,row.id,row.rev);
+      }
+      if(panel.isConnected) await viewAdmin();
+    }catch(err){problem(err);}
+    finally{button.disabled=false;delete panel.dataset.busy;}
+  };
 }
 
 

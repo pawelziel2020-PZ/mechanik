@@ -1,6 +1,6 @@
 // Service worker = mały program, dzięki któremu aplikacja działa bez internetu.
 // Pliki aplikacji są trzymane w pamięci telefonu; gdy jest internet, po cichu pobiera się nowsza wersja.
-const CACHE = 'mechanik-v11';
+const CACHE = 'mechanik-v12';
 // Osobny schowek na pliki rozpoznawania części (ok. 18 MB) – nie jest kasowany przy aktualizacjach aplikacji
 const AI_CACHE = 'mechanik-ai-1';
 const AI_HOSTS = ['cdn.jsdelivr.net', 'storage.googleapis.com'];
