@@ -677,7 +677,7 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; const b = $('#inst'); if (b) b.hidden = false; });
 
 async function viewHome() {
-  setBar('Mechanik 3.0', null);
+  setBar('Mechanik 3.1', null);
   const cars = (await all('cars')).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   let list = '', anyAfter = false;
   for (const c of cars) {
@@ -1461,28 +1461,85 @@ async function membership(token) {
   check(member,'Brak dostępu do warsztatu. Skontaktuj się z administratorem.');
   return member.display_name;
 }
+const PROFILE_KEY = 'mechanik-profiles-v1';
+function readProfiles(raw) {
+  const data = JSON.parse(raw);
+  check(data?.app === 'mechanik-profiles' && Array.isArray(data.profiles) && data.profiles.length > 0 && data.profiles.length <= 10,'Wybierz plik z profilami warsztatu.');
+  return data.profiles.map(({name,email})=>{
+    check(typeof name === 'string' && name.trim() && name.length<=40 &&
+      typeof email === 'string' && email.length<=254 && /^[^@\s]+@[^@\s]+$/.test(email),'Nieprawidłowy profil');
+    return {name:name.trim(),email};
+  });
+}
 async function viewLogin() {
   if (workspace) return go('#/',true);
   setBar('Warsztat', '#/');
   app.innerHTML = `<form id="cloudLogin" class="stack">
     <h2>Logowanie mechanika</h2>
     <p class="meta">Konto przydziela administrator. Dane warsztatu są osobne od lokalnych aut. Loguj się tylko na zaufanym telefonie. Sesja i kopia offline zostaną na urządzeniu.</p>
-    <label class="f"><span>E-mail</span><input type="email" name="email" autocomplete="username" required></label>
+    <div id="profiles" class="row"></div>
+    <label class="f" id="address"><span>E-mail</span><input type="email" name="email" autocomplete="username" required></label>
     <label class="f"><span>Hasło</span><input type="password" name="password" autocomplete="current-password" required></label>
     <button class="btn primary big" type="submit">Zaloguj</button>
-    <p role="alert" id="loginError"></p><a class="btn" href="#/">Pracuj lokalnie</a>
+    <p role="alert" id="loginError"></p>
+    <input type="file" id="profileFile" accept=".json,application/json,text/plain" hidden>
+    <button class="btn" type="button" id="readProfiles">Wczytaj profile warsztatu</button>
+    <button class="btn ghost" type="button" id="forgetProfiles" hidden>Usuń profile z tego urządzenia</button><a class="btn" href="#/">Pracuj lokalnie</a>
   </form>`;
   const form = $('#cloudLogin');
+  const picker = $('#profileFile');
+  const message = $('#loginError');
+  const email = form.elements.email;
+  const profiles = $('#profiles');
+  const forget = $('#forgetProfiles');
+  function choose(button, address) {
+    for (const b of profiles.children) {
+      b.classList.toggle('primary',b === button);
+      b.setAttribute('aria-pressed',String(b===button));
+    }
+    form.elements.password.value = '';
+    message.textContent = '';
+    email.value = address;
+    email.readOnly = !!address;
+    $('#address').hidden = !!address;
+  }
+  function draw(rows) {
+    profiles.replaceChildren();
+    profiles.hidden = !rows.length;
+    forget.hidden = !rows.length;
+    if (rows.length) for (const row of [...rows,{name:'Inne konto',email:''}]) {
+      const b = document.createElement('button');
+      b.type='button'; b.className='btn'; b.textContent=row.name;
+      b.onclick=()=>{ choose(b,row.email); (row.email ? form.elements.password : email).focus(); };
+      profiles.append(b);
+    }
+    choose(profiles.firstElementChild,rows[0]?.email || '');
+  }
+  try { draw(readProfiles(localStorage.getItem(PROFILE_KEY))); } catch { draw([]); }
+  $('#readProfiles').onclick=()=>picker.click();
+  picker.onchange=async()=>{
+    const file=picker.files[0]; if (!file) return;
+    picker.value='';
+    try {
+      check(file.size<16384,'Wybierz mały plik profili, nie kopię auta.');
+      const rows=readProfiles(await file.text());
+      if (!confirm('Zapisać na tym urządzeniu profile: '+rows.map(r=>r.name+' ('+r.email+')').join(', ')+'?')) return;
+      localStorage.setItem(PROFILE_KEY,JSON.stringify({app:'mechanik-profiles',profiles:rows}));
+      draw(rows);
+    } catch (err) { message.textContent=err.message; }
+  };
+  forget.onclick=()=>{ localStorage.removeItem(PROFILE_KEY); draw([]); };
   form.onsubmit = async e => {
     e.preventDefault();
-    const button = $('button',form);
+    const button = $('button[type=submit]',form);
     button.disabled = true;
-    const message = $('#loginError');
     message.textContent = 'Sprawdzam dostęp…';
     try {
-      const session = await loginRequest('password',{email:form.elements.email.value.trim(),password:form.elements.password.value});
+      const login = email.value.trim();
+      const session = await loginRequest('password',{email:login,password:form.elements.password.value});
+      if (login !== email.value.trim()) return;
       session.name = await membership(session);
-      if (!form.isConnected) return;
+      if (!form.isConnected || login !== email.value.trim()) return;
       localStorage.setItem(SESSION,JSON.stringify(session));
       restartWorkspace();
     } catch (err) {
